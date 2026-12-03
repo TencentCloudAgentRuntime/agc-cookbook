@@ -2,9 +2,50 @@
 
 [English](README.md) · [验证记录](validation.md)
 
-在客户自己的 Agent 集群上部署 Multica，为研发团队提供一个常驻的 Coding Agent 执行环境。团队在 Multica Issue 中发起任务，Cube Pod 中的 daemon 领取 Run、调用 OpenCode、回写执行日志和回复。Web、API 和 PostgreSQL 使用上游 Helm Chart。执行 Pod 的 daemon 身份与工作文件保存在 AWV 上。 [Multica 任务执行流程](https://multica.ai/docs/how-multica-works) · [AGC 工作区](https://cloud.tencent.com/document/product/1814/138532)
+在客户自己的 Agent 集群上部署 Multica，为研发团队提供一个常驻的 Coding Agent 执行环境。团队成员在 Issue 中发起任务，在原 Issue 查看执行日志和 Agent 回复。
 
-示例从单团队、单 Runtime、单并发开始。分派给同一 Runtime 的任务共用一个 Cube 和该 Runtime 所配置的凭据。需要划分团队访问边界时，给各团队准备独立的 Runtime、PVC 和凭据，并在 Multica 中设置 Runtime 可见范围。
+## 方案说明
+
+- **任务管理**。使用上游 Helm Chart 部署 Multica Web、API 和 PostgreSQL。Multica 负责团队协作、任务分派和 Run 状态。数据库和附件使用各自的 PVC。
+- **任务执行**。每个团队可以部署一个常驻 Cube Runtime。Pod 中的 Multica daemon 向 API 注册、领取 Run、调用 OpenCode，并将执行日志和结果送回 Multica。示例从单团队、单 Runtime、单并发开始。
+- **工作区与团队边界**。AWV PVC 挂载到执行 Pod 的 Home 目录，保存 daemon 身份和工作文件。实测在 Run 完成后将执行 Pod 重建到另一节点，原 Runtime 重新上线，旧文件仍可读取。同一 Runtime 的 Run 共用一个 Cube 和该 Runtime 的凭据。划分团队边界时，为各团队配置独立的 Runtime、PVC 和凭据，并限制 Runtime 的可见范围。
+
+[Multica 任务执行流程](https://multica.ai/docs/how-multica-works) · [AGC 工作区](https://cloud.tencent.com/document/product/1814/138532) · [本例验证记录](validation.md)
+
+## 架构图
+
+```mermaid
+flowchart TB
+    User["研发人员 · 在 Issue 中 @ Agent"]
+
+    subgraph AGC["客户 AGC 集群"]
+        subgraph Service["Multica 服务 · 上游 Helm Chart"]
+            direction LR
+            Web["Multica Web"] --> API["Multica API"]
+            API --> DB[("PostgreSQL · 数据库 PVC")]
+            API --> Uploads[("附件 PVC")]
+        end
+
+        subgraph Cube["常驻执行端 · Cube Pod"]
+            direction LR
+            Daemon["Multica daemon"] -->|"启动 CLI"| CLI["OpenCode"]
+            CLI -->|"工具输出"| Daemon
+        end
+
+        AWV[("AWV PVC · daemon 身份与工作文件")]
+        Fixture["固定模型响应服务 · 验收用"]
+    end
+
+    User --> Web
+    Daemon <-->|"注册、领取 Run、回写日志和回复"| API
+    Daemon -->|"保存身份"| AWV
+    CLI -->|"读写工作文件"| AWV
+    CLI -->|"Chat Completions"| Fixture
+    CLI -. "可接入" .-> Model["客户模型服务"]
+    CLI -. "按仓库授权访问" .-> Git["企业 Git"]
+```
+
+验收时，固定模型响应服务返回工具调用，实际 Bash 命令由 OpenCode 在 Cube 内执行。接入客户模型时，OpenCode 改用所配置的 Chat Completions 服务，并按同样的流程验证多轮工具调用和结果回写。
 
 ## 准备环境
 

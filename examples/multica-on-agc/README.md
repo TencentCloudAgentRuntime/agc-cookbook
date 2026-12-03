@@ -2,9 +2,50 @@
 
 [简体中文](README_zh.md) · [Validation record (Chinese)](validation.md)
 
-Run Multica in your Agent Cluster and give a development team a persistent Coding Agent runtime. A Cube Pod runs the Multica daemon and OpenCode. The daemon claims runs, invokes the CLI, and returns the execution log and reply to the issue. The upstream Helm chart deploys Web, API, and PostgreSQL. An AWV PVC holds the daemon identity and working files. [Multica execution workflow](https://multica.ai/docs/how-multica-works) · [AGC workspaces](https://cloud.tencent.com/document/product/1814/138532)
+Run Multica in your Agent Cluster and give a development team a persistent Coding Agent runtime. Teammates start work from an issue and view the execution log and agent reply on that same issue.
 
-The sample starts with one team, one runtime, and one concurrent run. Issues sent to that runtime share its Cube and configured credentials. To serve separate teams, provision separate runtimes, PVCs, and credentials and configure runtime visibility in Multica.
+## Deployment design
+
+- **Task management.** Deploy Multica Web, API, and PostgreSQL with the upstream Helm chart. Multica manages collaboration, task assignment, and run status. The database and attachments each have a PVC.
+- **Task execution.** A team can deploy a long-running Cube Runtime. Inside its Pod, the Multica daemon registers with the API, claims runs, invokes OpenCode, and sends execution logs and results back to Multica. The sample starts with one team, one runtime, and one concurrent run.
+- **Workspace and team boundaries.** The AWV PVC is mounted at the runtime user's home directory and holds the daemon identity and working files. Validation confirmed that the original runtime reconnected and its files remained readable after a completed run and a cross-node Pod replacement. Runs assigned to one runtime share its Cube and credentials. For separate teams, provision separate runtimes, PVCs, and credentials and configure runtime visibility in Multica.
+
+[Multica execution workflow](https://multica.ai/docs/how-multica-works) · [AGC workspaces](https://cloud.tencent.com/document/product/1814/138532) · [Validation record (Chinese)](validation.md)
+
+## Architecture
+
+```mermaid
+flowchart TB
+    User["Developer · mentions an agent on an issue"]
+
+    subgraph AGC["Customer AGC cluster"]
+        subgraph Service["Multica services · upstream Helm chart"]
+            direction LR
+            Web["Multica Web"] --> API["Multica API"]
+            API --> DB[("PostgreSQL · database PVC")]
+            API --> Uploads[("Uploads PVC")]
+        end
+
+        subgraph Cube["Long-running runtime · Cube Pod"]
+            direction LR
+            Daemon["Multica daemon"] -->|"Starts the CLI"| CLI["OpenCode"]
+            CLI -->|"Tool output"| Daemon
+        end
+
+        AWV[("AWV PVC · daemon identity and working files")]
+        Fixture["Deterministic model fixture"]
+    end
+
+    User --> Web
+    Daemon <-->|"Register, claim runs, and report logs and replies"| API
+    Daemon -->|"Store identity"| AWV
+    CLI -->|"Read and write working files"| AWV
+    CLI -->|"Chat Completions"| Fixture
+    CLI -. "Optional model endpoint" .-> Model["Customer model service"]
+    CLI -. "Repository-scoped access" .-> Git["Enterprise Git"]
+```
+
+In the smoke test, the model fixture returns the tool call and OpenCode executes the Bash command inside Cube. When you connect your own model, OpenCode uses the configured Chat Completions endpoint. Verify multi-turn tool execution and result delivery through the same issue workflow.
 
 ## Prerequisites
 
