@@ -1,0 +1,32 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "autoupdate": false,
+  "model": "agc/agc-smoke",
+  "small_model": "agc/agc-smoke",
+  "provider": {
+    "agc": {
+      "name": "AGC smoke model",
+      "npm": "@ai-sdk/openai-compatible",
+      "env": [
+        "AGC_MODEL_API_KEY"
+      ],
+      "options": {
+        "baseURL": "http://smoke-model:8080/v1"
+      },
+      "models": {
+        "agc-smoke": {
+          "name": "AGC deterministic smoke",
+          "tool_call": true,
+          "limit": {
+            "context": 32768,
+            "output": 1024
+          }
+        }
+      }
+    }
+  },
+  "permission": {
+    "webfetch": "deny",
+    "websearch": "deny"
+  }
+}

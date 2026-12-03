@@ -10,6 +10,7 @@ Runnable examples for Tencent Cloud Agent Cluster (AGC). Each example explains w
 | --- | --- | --- | --- |
 | [Run Python in a sandbox](examples/e2b-code-interpreter/README.md) | E2B Python SDK through OpenKruise Agents | An existing AGC sandbox endpoint, tenant key, and Cube template | A sandbox runs a fixed Python calculation and is deleted through the API |
 | [Generate, review, and publish a page with multiple Agents](examples/dsh-awv-pelican/README.md) | DeepSeek Harness, Kubernetes Jobs, and AWV | An AWV-enabled cluster, an image registry, a model endpoint, and LoadBalancer support | Code and review Agents use the same workspace, and the page is published after review passes |
+| [Run Multica with OpenCode on AGC](examples/multica-on-agc/README.md) | Multica Helm chart and a Cube Runtime | An AMD64 AGC cluster, AWV, and an accessible image registry | An Issue invokes Bash inside Cube and returns a result, and the same Runtime can accept work after Pod replacement |
 
 The E2B example is intended for a prepared pilot environment. See its [validation record](examples/e2b-code-interpreter/validation.md) for the checks completed on this edition.
 

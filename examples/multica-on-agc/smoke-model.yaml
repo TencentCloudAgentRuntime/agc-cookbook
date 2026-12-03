@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: smoke-model
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: smoke-model
+  template:
+    metadata:
+      labels:
+        app: smoke-model
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 1000
+        runAsNonRoot: true
+      containers:
+        - name: smoke-model
+          image: node:22-bookworm
+          command: ["node", "/fixture/smoke-model.mjs"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+          volumeMounts:
+            - name: fixture
+              mountPath: /fixture
+              readOnly: true
+      volumes:
+        - name: fixture
+          configMap:
+            name: smoke-model
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: smoke-model
+spec:
+  selector:
+    app: smoke-model
+  ports:
+    - port: 8080
+      targetPort: 8080

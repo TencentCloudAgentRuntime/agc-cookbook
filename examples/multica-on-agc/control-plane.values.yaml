@@ -1,0 +1,19 @@
+ingress:
+  enabled: false
+
+postgres:
+  persistence:
+    storageClass: cbs
+    size: 10Gi
+
+backend:
+  uploads:
+    persistence:
+      storageClass: cbs
+      size: 10Gi
+  config:
+    appUrl: http://localhost:18083
+    frontendOrigin: http://localhost:18083
+    localUploadBaseUrl: http://localhost:18083
+    doNotTrack: "true"
+    vcsIntegrationEnabled: false
