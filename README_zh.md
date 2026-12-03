@@ -9,6 +9,7 @@
 | 我想做什么 | 接入方式 | 运行前需要什么 | 怎么确认成功 |
 | --- | --- | --- | --- |
 | [在沙箱中运行 Python](examples/e2b-code-interpreter/README_zh.md) | 通过 OpenKruise Agents 使用 E2B Python SDK | 已准备好的沙箱入口、租户 Key 和 Cube 模板 | 沙箱返回固定计算结果，并通过 API 删除 |
+| [用多个 Agent 生成、评审并发布网页](examples/dsh-awv-pelican/README_zh.md) | DeepSeek Harness、Kubernetes Jobs 和 AWV | 已启用 AWV 的集群、镜像仓库、模型入口和 LoadBalancer 支持 | 编写和评审 Agent 共用工作区，评审通过后发布网页 |
 
 E2B 示例面向已准备好的试点环境。本版通过的检查见[验证记录](examples/e2b-code-interpreter/validation.md)。
 
@@ -25,8 +26,11 @@ make example-run EXAMPLE=e2b-code-interpreter
 
 也可以进入示例目录执行 `make setup` 和 `make run`。从[示例索引](examples/README.md)查看各示例的前置条件和入口。
 
-## 相关示例
+## 性能基准
 
-- [让多个 Kubernetes Agent 共用一个 AWV 工作区](https://github.com/TencentCloudAgentRuntime/ags-cookbook/tree/main/examples/dsh-awv-pelican)
-- [测量 Agent 集群 Pod 启动性能](https://github.com/TencentCloudAgentRuntime/ags-cookbook/tree/main/benchmarks/agent-cluster)
+- [Agent 集群 Pod 启动性能测试](benchmarks/agent-cluster/performance-test-sop.md)提供串行和并行启动测试，记录启动耗时、成功率和稳定性。
+
+## 文档和许可
+
 - [Agent 集群产品文档](https://cloud.tencent.com/document/product/1814/138365)
+- DeepSeek Harness + AWV 示例和 Agent 集群 Pod 启动性能测试从 AGS Cookbook 迁入，保留[原许可和署名](LICENSE-AGS-MATERIALS.txt)。
