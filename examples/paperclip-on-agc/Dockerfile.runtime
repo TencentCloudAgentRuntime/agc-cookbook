@@ -1,0 +1,27 @@
+FROM node:24.16.0-bookworm@sha256:0fff24ba994c5450728278d000f7e8395ac22a8832b9f295723cf9411dae8df0 AS build
+ARG NPM_REGISTRY=https://registry.npmjs.org
+WORKDIR /artifacts
+RUN curl -fsSLo opencode.tar.gz https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64.tar.gz \
+    && curl -fsSLo tini https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-amd64 \
+    && curl -fsSLo opencode.LICENSE https://raw.githubusercontent.com/anomalyco/opencode/v1.19.6/LICENSE \
+    && curl -fsSLo tini.LICENSE https://raw.githubusercontent.com/krallin/tini/v0.19.0/LICENSE \
+    && printf '%s\n' \
+      '47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057  opencode.tar.gz' \
+      'c5b0666b4cb676901f90dfcb37106783c5fe2077b04590973b885950611b30ee  tini' | sha256sum -c - \
+    && tar -xzf opencode.tar.gz opencode \
+    && chmod 0755 opencode tini
+WORKDIR /opt/paperclip-opencode-offline
+RUN npm install --registry="$NPM_REGISTRY" --save-exact --ignore-scripts --no-audit --no-fund @opencode-ai/plugin@1.19.6
+
+FROM node:24.16.0-bookworm-slim@sha256:2c87ef9bd3c6a3bd4b472b4bec2ce9d16354b0c574f736c476489d09f560a203
+COPY --from=build /artifacts/opencode /usr/local/bin/opencode
+COPY --from=build /artifacts/tini /usr/bin/tini
+COPY --from=build /usr/bin/git /usr/bin/git
+COPY --from=build /usr/share/git-core/templates /usr/share/git-core/templates
+COPY --from=build /usr/share/doc/git/copyright /usr/share/doc/git/copyright
+COPY --from=build /artifacts/opencode.LICENSE /artifacts/tini.LICENSE /usr/local/share/licenses/paperclip-cube/
+COPY --from=build /opt/paperclip-opencode-offline /opt/paperclip-opencode-offline
+COPY --chmod=0755 paperclip-opencode /usr/local/bin/paperclip-opencode
+RUN git config --system --add safe.directory /workspace \
+    && git --version \
+    && paperclip-opencode --version

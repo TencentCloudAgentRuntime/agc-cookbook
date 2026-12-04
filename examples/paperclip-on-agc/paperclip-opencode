@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+case "${XDG_CONFIG_HOME:-}" in
+  /workspace|/workspace/*)
+    dir="$XDG_CONFIG_HOME/opencode"
+    warm=/opt/paperclip-opencode-offline
+    mkdir -p "$dir"
+    if [ ! -e "$dir/package.json" ] && [ ! -e "$dir/package-lock.json" ]; then
+      cp "$warm/package.json" "$warm/package-lock.json" "$dir/"
+      cp -R "$warm/node_modules" "$dir/"
+    fi
+    ;;
+esac
+exec /usr/local/bin/opencode "$@"

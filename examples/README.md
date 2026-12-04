@@ -5,5 +5,6 @@
 | [Run Python with the E2B SDK](e2b-code-interpreter/README.md) · [中文](e2b-code-interpreter/README_zh.md) | Starter | Prepared OpenKruise Agents endpoint and Cube template | `make run` |
 | [DeepSeek Harness + AWV: pelican on a bicycle](dsh-awv-pelican/README.md) · [中文](dsh-awv-pelican/README_zh.md) | Advanced | AWV, an image registry, a model endpoint, and LoadBalancer support | `make build`, then `make run` |
 | [Multica on AGC](multica-on-agc/README.md) · [中文](multica-on-agc/README_zh.md) | Advanced | AMD64 AGC, AWV, and an accessible image registry | Deploy the Helm chart, then run `make run` |
+| [Paperclip on AGC](paperclip-on-agc/README.md) · [中文](paperclip-on-agc/README_zh.md) | Advanced | AMD64 AGC, Agent Sandbox, a registry, and RWO storage | `make setup`, then `make run` |
 
 Run commands from the example directory. Use its README to find the required inputs, expected output, and cleanup steps. Use the administrator guide when the cluster needs preparation.

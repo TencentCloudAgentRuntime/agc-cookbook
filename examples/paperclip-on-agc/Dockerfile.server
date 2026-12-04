@@ -1,0 +1,11 @@
+FROM node:24.16.0-bookworm@sha256:0fff24ba994c5450728278d000f7e8395ac22a8832b9f295723cf9411dae8df0
+ARG NPM_REGISTRY=https://registry.npmjs.org
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+WORKDIR /opt/paperclip
+RUN npm install --registry="$NPM_REGISTRY" --save-exact --no-audit --no-fund \
+    @paperclipai/server@2026.1202.0 @paperclipai/plugin-kubernetes@2026.1202.0 \
+    && npm cache clean --force
+COPY paperclip-lease-compat.cjs /tmp/
+RUN node /tmp/paperclip-lease-compat.cjs node_modules/@paperclipai/plugin-kubernetes/dist/plugin.js
+WORKDIR /paperclip
+CMD ["node", "/opt/paperclip/node_modules/@paperclipai/server/dist/index.js"]
