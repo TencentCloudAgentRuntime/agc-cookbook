@@ -6,7 +6,9 @@ Run Multica in your Agent Cluster and give a development team a persistent Codin
 
 ## Demo video
 
-[Watch the Multica on AGC demo (MP4, 2:09)](media/multica-on-agc-cookbook.mp4)
+https://github.com/user-attachments/assets/01002aae-eb6e-4b58-a42d-b06ae871d6c5
+
+[Download MP4 (2:09)](media/multica-on-agc-cookbook.mp4)
 
 The video has Mandarin narration and Chinese captions. It covers the architecture and deployment workflow, then shows an issue triggering a Bash command in Cube and the agent posting the output back to the same issue. The test uses a deterministic model fixture.
 
