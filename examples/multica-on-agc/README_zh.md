@@ -6,9 +6,9 @@
 
 ## 演示视频
 
-https://github.com/user-attachments/assets/01002aae-eb6e-4b58-a42d-b06ae871d6c5
+https://github.com/user-attachments/assets/fcb1be97-29b0-4869-9582-1222e99ab2dc
 
-[下载 MP4（2 分 09 秒）](media/multica-on-agc-cookbook.mp4)
+[下载 MP4（2 分 48 秒）](media/multica-on-agc-cookbook.mp4)
 
 视频配有中文旁白和字幕，介绍方案架构和部署流程，并展示如何在 Issue 中触发任务、在 Cube 中执行 Bash，以及在原 Issue 查看 Agent 回写的结果。演示使用固定模型响应。
 
