@@ -4,6 +4,12 @@
 
 在客户自己的 Agent 集群上部署 Multica，为研发团队提供一个常驻的 Coding Agent 执行环境。团队成员在 Issue 中发起任务，在原 Issue 查看执行日志和 Agent 回复。
 
+## 演示视频
+
+[观看 Multica on AGC 演示（MP4，2 分 09 秒）](media/multica-on-agc-cookbook.mp4)
+
+视频配有中文旁白和字幕，介绍方案架构和部署流程，并展示如何在 Issue 中触发任务、在 Cube 中执行 Bash，以及在原 Issue 查看 Agent 回写的结果。演示使用固定模型响应。
+
 ## 方案说明
 
 - **任务管理**。使用上游 Helm Chart 部署 Multica Web、API 和 PostgreSQL。Multica 负责团队协作、任务分派和 Run 状态。数据库和附件使用各自的 PVC。

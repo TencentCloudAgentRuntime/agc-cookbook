@@ -4,6 +4,12 @@
 
 Run Multica in your Agent Cluster and give a development team a persistent Coding Agent runtime. Teammates start work from an issue and view the execution log and agent reply on that same issue.
 
+## Demo video
+
+[Watch the Multica on AGC demo (MP4, 2:09)](media/multica-on-agc-cookbook.mp4)
+
+The video has Mandarin narration and Chinese captions. It covers the architecture and deployment workflow, then shows an issue triggering a Bash command in Cube and the agent posting the output back to the same issue. The test uses a deterministic model fixture.
+
 ## Deployment design
 
 - **Task management.** Deploy Multica Web, API, and PostgreSQL with the upstream Helm chart. Multica manages collaboration, task assignment, and run status. The database and attachments each have a PVC.
