@@ -6,11 +6,11 @@ Create a Paperclip issue and assign it to OpenCode. Each Run starts an AGC Cube,
 
 ## Demo video
 
-https://github.com/user-attachments/assets/ae6ca035-b8c4-498d-9b1c-d1c91a3b0265
+https://github.com/user-attachments/assets/1339b29f-fecd-4ae8-a917-0dd0881a38aa
 
-[Download MP4 (1:38)](media/paperclip-on-agc-demo.mp4)
+[Download MP4 (2:09)](media/paperclip-on-agc-demo.mp4)
 
-The video has Mandarin narration and Chinese captions. It shows the deployment architecture, a real Paperclip issue, a passing Bash test in Cube, workspace sync, and sandbox cleanup. The demo uses deterministic model responses.
+The video has Mandarin narration by Xiaoyi and Chinese captions. It shows the deployment architecture, a real Paperclip issue, a passing Bash test in Cube, workspace sync, and sandbox cleanup. The demo uses deterministic model responses.
 
 ## Deployment design
 

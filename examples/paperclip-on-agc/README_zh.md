@@ -6,11 +6,11 @@
 
 ## 演示视频
 
-https://github.com/user-attachments/assets/ae6ca035-b8c4-498d-9b1c-d1c91a3b0265
+https://github.com/user-attachments/assets/1339b29f-fecd-4ae8-a917-0dd0881a38aa
 
-[下载 MP4（1 分 38 秒）](media/paperclip-on-agc-demo.mp4)
+[下载 MP4（2 分 09 秒）](media/paperclip-on-agc-demo.mp4)
 
-视频配有中文旁白和字幕，展示部署架构、真实 Paperclip Issue、Cube 内的 Bash 测试、工作区回传和沙箱回收。演示使用固定模型响应。
+视频配有晓伊中文旁白和字幕，展示部署架构、真实 Paperclip Issue、Cube 内的 Bash 测试、工作区回传和沙箱回收。演示使用固定模型响应。
 
 ## 方案说明
 
