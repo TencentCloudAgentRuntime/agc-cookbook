@@ -20,14 +20,26 @@ https://github.com/user-attachments/assets/5108990b-ed8f-456a-abe8-bc28499733b2
 
 ```mermaid
 flowchart LR
-    User["操作者 · Runs API 客户端"] <-->|"本机端口转发 · API Key"| Gateway
-    subgraph Cube["AGC · Cube Pod"]
-        Gateway["Hermes Gateway"] --> Terminal["本地终端与文件工具"]
+    UserA["使用者 A"] <-->|"Runs API · API Key A"| GatewayA
+    UserB["使用者 B"] <-->|"Runs API · API Key B"| GatewayB
+
+    subgraph AGC["同一 AGC 集群"]
+        subgraph CubeA["Hermes A · Cube Pod"]
+            GatewayA["Hermes Gateway A"] --> ToolsA["本地终端与文件工具"]
+        end
+        subgraph CubeB["Hermes B · Cube Pod"]
+            GatewayB["Hermes Gateway B"] --> ToolsB["本地终端与文件工具"]
+        end
+        GatewayA -->|"/opt/data"| VolumeA["独占 AWV PVC A"]
+        ToolsA -->|"/workspace"| VolumeA
+        GatewayB -->|"/opt/data"| VolumeB["独占 AWV PVC B"]
+        ToolsB -->|"/workspace"| VolumeB
+        GatewayA <-->|"Chat Completions"| Model["可共用的模型服务"]
+        GatewayB <-->|"Chat Completions"| Model
     end
-    Gateway <-->|"Chat Completions"| Model["模型服务"]
-    Gateway -->|"/opt/data"| Volume["独占 AWV PVC"]
-    Terminal -->|"/workspace"| Volume
 ```
+
+用现有 Cookbook 入口运行多个实例时，为每个实例设置不同的 `HERMES_NAMESPACE` 和 `HERMES_KEY_FILE`，分别执行下文的部署和运行命令。同一命名空间也可部署多个独立实例。A、B 曾在同一命名空间和同一节点实测，工作文件互不可见，交叉使用 API Key 均返回 `401`。 [实测记录](validation.md#固定模型响应和真实-cube-执行)
 
 ## 开始前准备
 

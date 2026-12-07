@@ -20,14 +20,26 @@ One Deployment runs one Hermes Gateway in a Cube Pod. The local terminal backend
 
 ```mermaid
 flowchart LR
-    User["Operator · Runs API client"] <-->|"kubectl port-forward · bearer key"| Gateway
-    subgraph Cube["AGC · Cube Pod"]
-        Gateway["Hermes Gateway"] --> Terminal["Local terminal and files"]
+    UserA["User A"] <-->|"Runs API · API Key A"| GatewayA
+    UserB["User B"] <-->|"Runs API · API Key B"| GatewayB
+
+    subgraph AGC["One AGC cluster"]
+        subgraph CubeA["Hermes A · Cube Pod"]
+            GatewayA["Hermes Gateway A"] --> ToolsA["Local terminal and file tools"]
+        end
+        subgraph CubeB["Hermes B · Cube Pod"]
+            GatewayB["Hermes Gateway B"] --> ToolsB["Local terminal and file tools"]
+        end
+        GatewayA -->|"/opt/data"| VolumeA["Single-writer AWV PVC A"]
+        ToolsA -->|"/workspace"| VolumeA
+        GatewayB -->|"/opt/data"| VolumeB["Single-writer AWV PVC B"]
+        ToolsB -->|"/workspace"| VolumeB
+        GatewayA <-->|"Chat Completions"| Model["Model endpoint · may be shared"]
+        GatewayB <-->|"Chat Completions"| Model
     end
-    Gateway <-->|"Chat Completions"| Model["Model endpoint"]
-    Gateway -->|"/opt/data"| Volume["Single-writer AWV PVC"]
-    Terminal -->|"/workspace"| Volume
 ```
+
+To run several instances with the Cookbook commands, set a distinct `HERMES_NAMESPACE` and `HERMES_KEY_FILE` for each instance and run the setup and run commands below for each instance. Independent instances can also share a namespace. A and B were tested in the same namespace and on the same node. Their workspace files stayed separate, and both instances returned `401` when given the other's API key. [Validation record](validation.md#固定模型响应和真实-cube-执行)
 
 ## Prerequisites
 
