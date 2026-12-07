@@ -12,6 +12,7 @@
 | [用多个 Agent 生成、评审并发布网页](examples/dsh-awv-pelican/README_zh.md) | DeepSeek Harness、Kubernetes Jobs 和 AWV | 已启用 AWV 的集群、镜像仓库、模型入口和 LoadBalancer 支持 | 编写和评审 Agent 共用工作区，评审通过后发布网页 |
 | [在 AGC 上运行 Multica 和 OpenCode](examples/multica-on-agc/README_zh.md) · [方案说明](examples/multica-on-agc/README_zh.md#方案说明) · [架构图](examples/multica-on-agc/README_zh.md#架构图) | Multica Helm Chart 和 Cube Runtime | AMD64 Agent 集群、AWV 和可访问的镜像仓库 | Issue 在 Cube 内执行 Bash 并回写结果，Pod 重建后原 Runtime 可以继续接单 |
 | [在 Paperclip 中为每条 Run 启动一个 Cube](examples/paperclip-on-agc/README_zh.md) · [方案说明](examples/paperclip-on-agc/README_zh.md#方案说明) · [架构图](examples/paperclip-on-agc/README_zh.md#架构图) | Paperclip Kubernetes 插件和 Agent Sandbox | AMD64 Agent 集群、Agent Sandbox、镜像仓库和 RWO 存储类 | 两条 Issue 各自在独立 Cube 执行，回传工作区文件并回收对应沙箱 |
+| [在 AGC Cube 中运行 OpenClaw](examples/openclaw-on-agc/README_zh.md) · [方案说明](examples/openclaw-on-agc/README_zh.md#方案说明) · [架构图](examples/openclaw-on-agc/README_zh.md#架构图) | 每位拥有者一个 Gateway 和 Cube，搭配 CBS 和 AWV | AMD64 Agent 集群、Cube、同可用区 CBS 和 AWV | Control UI 任务在 Cube 中执行，跨节点重建后可继续使用原会话和文件 |
 
 E2B 示例面向已准备好的试点环境。本版通过的检查见[验证记录](examples/e2b-code-interpreter/validation.md)。
 
