@@ -8,5 +8,6 @@
 | [Paperclip on AGC](paperclip-on-agc/README.md) · [中文](paperclip-on-agc/README_zh.md) | Advanced | AMD64 AGC, Agent Sandbox, a registry, and RWO storage | `make setup`, then `make run` |
 | [OpenClaw on AGC](openclaw-on-agc/README.md) · [中文](openclaw-on-agc/README_zh.md) | Advanced | AMD64 AGC, Cube, zonal CBS, and AWV | `make setup`, then `make run` |
 | [Hermes Agent on AGC](hermes-on-agc/README.md) · [中文](hermes-on-agc/README_zh.md) | Advanced | AMD64 AGC, Cube, and AWV | `make setup`, then `make run` |
+| [OpenCode on AGC](opencode-on-agc/README.md) · [中文](opencode-on-agc/README_zh.md) | Advanced | AMD64 AGC, Cube, zonal CBS, and AWV | `make setup`, then `make run` |
 
 Run commands from the example directory. Use its README to find the required inputs, expected output, and cleanup steps. Use the administrator guide when the cluster needs preparation.

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "agc/agc-smoke",
+  "default_agent": "build",
+  "providers": {
+    "agc": {
+      "name": "AGC fixture",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://smoke-model:8080/v1",
+        "encoding": "none"
+      },
+      "headers": { "Authorization": "Bearer agc-fixture" },
+      "models": { "agc-smoke": { "name": "AGC fixture" } }
+    }
+  },
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "allow" },
+    { "action": "webfetch", "resource": "*", "effect": "deny" },
+    { "action": "websearch", "resource": "*", "effect": "deny" }
+  ]
+}
