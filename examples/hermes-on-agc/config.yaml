@@ -1,0 +1,11 @@
+model:
+  provider: custom
+  default: agc-hermes-smoke
+  base_url: http://smoke-model:8080/v1
+  api_key: fixture-only
+  api_mode: chat_completions
+terminal:
+  backend: local
+  cwd: /workspace
+platform_toolsets:
+  api_server: [terminal, file]

@@ -1,0 +1,5 @@
+region,status,amount
+north,paid,35
+north,paid,7
+south,paid,8
+south,pending,99
