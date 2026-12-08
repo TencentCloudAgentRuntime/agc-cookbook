@@ -15,6 +15,7 @@
 | [在 AGC Cube 中运行 OpenClaw](examples/openclaw-on-agc/README_zh.md) · [方案说明](examples/openclaw-on-agc/README_zh.md#方案说明) · [架构图](examples/openclaw-on-agc/README_zh.md#架构图) | 每位拥有者一个 Gateway 和 Cube，搭配 CBS 和 AWV | AMD64 Agent 集群、Cube、同可用区 CBS 和 AWV | Control UI 任务在 Cube 中执行，跨节点重建后可继续使用原会话和文件 |
 | [在 AGC Cube 中运行 Hermes Agent](examples/hermes-on-agc/README_zh.md) · [方案说明](examples/hermes-on-agc/README_zh.md#方案说明) · [架构图](examples/hermes-on-agc/README_zh.md#架构图) | Hermes Runs API、独立 Cube 和 AWV | AMD64 Agent 集群、Cube 和 AWV | Hermes 生成订单汇总，跨节点重建后继续处理原会话和文件 |
 | [在 AGC 上运行多副本 OpenCode](examples/opencode-on-agc/README_zh.md) · [方案说明](examples/opencode-on-agc/README_zh.md#方案说明) · [架构图](examples/opencode-on-agc/README_zh.md#架构图) | 双副本私有入口和独立 OpenCode V2 Cube | AMD64 Agent 集群、Cube、同可用区 CBS 和 AWV | 两个工作区并行，A 跨节点切换后继续使用原会话和代码 |
+| [在 AGC 上运行 Open WebUI 和 Open Terminal](examples/open-webui-on-agc/README_zh.md) · [方案说明](examples/open-webui-on-agc/README_zh.md#方案说明) · [架构图](examples/open-webui-on-agc/README_zh.md#架构图) | 单 WebUI 和两个独立 Terminal Cube | AMD64 Agent 集群、Cube、CBS 和 AWV | 双用户在聊天中使用独立工作区，验证跨节点接管和原生恢复 |
 
 E2B 示例面向已准备好的试点环境。本版通过的检查见[验证记录](examples/e2b-code-interpreter/validation.md)。
 
