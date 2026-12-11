@@ -1,6 +1,6 @@
 # Provide E2B sandboxes on AGC with OpenKruise Agents
 
-[简体中文](README_zh.md) · [Validation record](validation.md)
+[简体中文](README_zh.md) · [Validation record](validation.md) · [Dynamic AWV lab](dynamic-awv/README.md)
 
 Deploy OpenKruise Agents on Tencent Cloud Agent Cluster (AGC). Use the unmodified E2B Python SDK to claim a prewarmed Cube and run Python. Run two Agents with separate AGC AgentWorkspaces (AWV) volumes. After both finish their initial orders, move Agent A to a new node while Agent B keeps writing to its own workspace.
 
@@ -29,6 +29,8 @@ When an Agent moves to a different node, keep its PVC. Once the old Sandbox and 
 The runnable test acquires a Lease for each workspace, verifies that duplicate acquisition is rejected, and checks both Agents' mounts and file-token isolation before and after the handoff. The test launcher holds the Manager key. Application-level authorization for an Agent ID belongs to the application backend. The Manager key does not enforce this Lease.
 
 In the pinned public v0.6.0 chart, a pool that declares the `csi` runtime does not become ready because the CSI injection template is missing. This example uses standard PVC mounting for persisted files. See the upstream [on-demand volume mounting guide](https://openkruise.io/kruiseagents/user-manuals/ondemand-volume-mount) and the [AGC workspace documentation](https://cloud.tencent.com/document/product/1814/139243).
+
+For a shared warm pool where each Agent selects its existing PVC at claim time, use the [dynamic AWV lab](dynamic-awv/README.md). It uses the original E2B SDK and verifies concurrent writes to separate volumes during safe release.
 
 ## Architecture
 

@@ -1,6 +1,6 @@
 # 在 AGC 上用 OpenKruise Agents 提供 E2B 沙箱
 
-[English](README.md) · [实测记录](validation.md)
+[English](README.md) · [实测记录](validation.md) · [动态挂载 AWV 实验](dynamic-awv/README_zh.md)
 
 在腾讯云 Agent 集群上部署 OpenKruise Agents，用原版 E2B Python SDK 领取预热 Cube 并执行 Python。两个 Agent 并发将订单和结果写入各自的 AWV。Agent A 跨节点挂回原卷并续算时，Agent B 继续写自己的工作区。
 
@@ -29,6 +29,8 @@ OpenKruise Agents 通过两份 Helm Chart 部署。Controller 管理 Sandbox、S
 验证脚本为每个工作区分别获取 Lease，检查重复获取会被拒绝，并在交接前后验证两个 Agent 的挂载及文件令牌隔离。示例由验证客户端持有 Manager Key。Agent ID 的业务授权由接入方后端实现，Manager Key 本身不会检查工作区 Lease。
 
 固定版本 v0.6.0 的公开 Chart 缺少 `csi` 注入模板，声明该运行时的通用池无法就绪。持久化路径使用标准 PVC。参见[上游按需挂卷说明](https://openkruise.io/kruiseagents/user-manuals/ondemand-volume-mount)和 [AGC 工作区指南](https://cloud.tencent.com/document/product/1814/139243)。
+
+如果多个 Agent 共用预热池，并希望在领取时挂回各自原盘，可用[动态挂载 AWV 实验](dynamic-awv/README_zh.md)。实验使用原版 E2B SDK，并验证两个 Agent 独立用盘时的并发写入和安全解挂。
 
 ## 架构图
 

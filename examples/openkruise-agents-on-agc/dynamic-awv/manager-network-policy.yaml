@@ -1,0 +1,22 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: manager-only-from-awv-adapter-and-peers
+spec:
+  podSelector:
+    matchLabels:
+      component: agents-sandbox-manager
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: awv-e2b
+    ports:
+    - protocol: TCP
+      port: 8080
+  - from:
+    - podSelector:
+        matchLabels:
+          agents.kruise.io/sandbox-manager-peer-finder: agents-sandbox-manager
