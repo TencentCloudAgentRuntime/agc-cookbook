@@ -16,7 +16,7 @@ https://github.com/user-attachments/assets/51d94ef5-e15e-46fc-8a94-d9a9dcb14213
 
 OpenKruise Agents 通过两份 Helm Chart 部署。Controller 管理 Sandbox、SandboxSet 和预热池。Manager 在 `8080` 提供 E2B 生命周期 API，Gateway 在 `7788` 把命令和文件请求交给 Cube 内的 `agent-runtime`，也称 envd。AGC 用 `runtimeClassName: cube` 提供隔离执行环境。两个 Service 都是 ClusterIP。
 
-示例使用 OpenKruise Agents `v0.6.0`、agent-runtime `v0.3.0` 和 E2B Python SDK `2.50.0`。SDK 运行在集群内，直接传入 Manager 的 `api_url` 和 Gateway 的 `sandbox_url`。管理接口使用租户 Key，命令和文件接口使用沙箱的 envd 访问令牌。管理员 Key 用于给示例签发租户 Key，由 Kubernetes Secret 提供。
+示例使用 OpenKruise Agents `v0.6.0`、agent-runtime `v0.3.0` 和 E2B Python SDK `2.50.0`。SDK 运行在集群内，通过 Manager 管理沙箱，通过 Gateway 执行命令和读写文件。验证脚本从 Kubernetes Secret 读取管理员 Key，仅用于为实测签发租户 Key。
 
 通用预热池先启动一个 Cube。持久化路径通过工作区专属的零预热副本模板，把 AWV PVC 挂到 `/workspace`。模板通过 `fsGroup: 1000` 给 envd 执行用户提供工作区写权限。
 
@@ -88,6 +88,55 @@ make example-setup EXAMPLE=openkruise-agents-on-agc
 ```
 
 安装脚本校验两份 Chart 的 SHA-256，先部署 Controller，再部署 Manager 和 Gateway。v0.6.0 Chart 的 Controller 在自定义命名空间需要指定 Webhook 证书所在命名空间、选主命名空间和 Controller 服务账号身份。脚本会同步这三项，并过滤 Manager Chart 的 Ingress。SDK 依赖在本机按版本锁定并打包，验证客户端启动后由脚本通过 `kubectl exec` 送入客户端 Pod。
+
+## E2B 业务接入
+
+### 业务方使用原版 SDK
+
+业务后端从集群管理员处拿到以下连接信息。运行位置决定使用集群内还是集群外地址，两种入口的 SDK 参数相同。
+
+| 配置 | 用途 |
+| --- | --- |
+| `E2B_API_URL` | Manager 的完整 URL，用于创建、重连和销毁沙箱。 |
+| `E2B_SANDBOX_URL` | Gateway 的完整 URL，用于 `commands.run` 和文件读写。 |
+| `E2B_API_KEY` | 管理员为业务租户签发的 Key，通过业务侧的 Secret 注入。SDK 自动处理各沙箱的 envd 访问令牌。 |
+| `E2B_TEMPLATE` | 下方脚本读取的模板 ID，由管理员提供。带盘模板已绑定对应的 AWV，并挂载到 `/workspace`。 |
+
+用 `python -m pip install 'e2b==2.50.0'` 安装 SDK。将表中的值配置到业务进程环境变量中，然后运行以下带盘示例。业务后端应先取得工作区写入权，再创建沙箱。有旧实例时，先等它完成解挂。
+
+```python
+import os
+
+from e2b import Sandbox
+
+sandbox = Sandbox.create(
+    template=os.environ["E2B_TEMPLATE"],
+    timeout=300,
+    request_timeout=90,
+    metadata={"e2b.agents.kruise.io/create-on-no-stock": "true"},
+)
+try:
+    sandbox.files.write("/workspace/e2b-input.txt", "hello AGC\n")
+    sandbox.commands.run("cp e2b-input.txt e2b-result.txt", cwd="/workspace")
+    print(sandbox.files.read("/workspace/e2b-result.txt").strip())
+finally:
+    sandbox.kill()
+```
+
+预期输出 `hello AGC`。带盘模板的预热副本数为 0，示例通过 `create-on-no-stock` 按需创建。如果管理员提供的是通用预热模板，使用该模板 ID，省略这项 `metadata`，并将文件路径和工作目录改为 `/tmp` 下的对应位置。沙箱仍在运行时，可用 `Sandbox.connect(sandbox_id)` 接回它。沙箱已经销毁时，等 AWV 解挂完成，再使用该工作区的模板创建沙箱。
+
+### 集群管理员准备并交付连接信息
+
+1. **准备工作区和模板。** 在业务租户的命名空间创建 SandboxSet，带盘任务在模板里绑定该 Agent 的 PVC，并在 `/workspace` 提供可写挂载。示例的 `make example-run` 会为实测创建这些模板。部署后可用 `kubectl -n "$NAMESPACE" get svc sandbox-manager sandbox-gateway` 确认入口，用 `kubectl -n "$NAMESPACE" get sandboxset` 核对模板名。
+2. **提供业务运行位置能访问的两个 URL。** 集群内测试使用下表的 ClusterIP Service。本示例已在集群内验证这条路径。
+
+   | 业务运行位置 | `E2B_API_URL` | `E2B_SANDBOX_URL` |
+   | --- | --- | --- |
+   | 同一集群，示例命名空间为 `agc-openkruise-e2b` | `http://sandbox-manager.agc-openkruise-e2b.svc.cluster.local:8080` | `http://sandbox-gateway.agc-openkruise-e2b.svc.cluster.local:7788` |
+   | 集群外，独立配置 HTTPS 接入 | `https://api.e2b.example.com` 路由到 Manager `8080` | `https://gateway.e2b.example.com` 路由到 Gateway `7788` |
+
+   集群外采用上游的双 URL 接法时，为两个主机名配置业务网络可解析的 DNS、到各自 Service 的路由和覆盖两个主机名的 TLS 证书。给 Manager 保留 `api.e2b.example.com` 的 HTTP `Host`，让它默认推导域名后缀。Gateway 入口保留 SDK 的沙箱路由头和认证头。Chart 的 `e2b.domain` 用于生成自带 Ingress 的主机名，本示例的安装脚本会过滤该 Ingress，集群外入口由管理员单独配置。参见 [OpenKruise E2B 双 URL 接入](https://openkruise.io/kruiseagents/user-manuals/e2b-client#3-external-access-using-e2b-url-parameters)。
+3. **签发并交付租户 Key。** 管理员在 `X-API-KEY` 请求头中传入管理员 Key，调用 Manager 的 `POST /api-keys`，例如提交 `{"name":"orders-backend","teamName":"agc-openkruise-e2b"}`。将 `teamName` 指向已存在的业务命名空间，通过 Secret 渠道交付响应中的 `key`。给业务方的交接清单包括两个完整 URL、租户 Key、可用模板 ID 和工作目录。最后从业务实际运行的位置，用租户 Key 验证一次创建、执行命令、读回文件和销毁。参见 [OpenKruise API Key 与团队](https://openkruise.io/kruiseagents/user-manuals/api-keys-and-teams#create-api-key)。
 
 ## 运行和验收
 

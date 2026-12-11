@@ -16,7 +16,7 @@ The demo uses Xiaoyi Mandarin narration and Chinese captions. It shows two Agent
 
 The two upstream Helm charts install the Controller, Manager, and Gateway. The Controller reconciles Sandbox and SandboxSet objects and maintains the warm pool. The Manager serves E2B lifecycle calls on port `8080`. The Gateway forwards command and file requests on port `7788` to `agent-runtime`, also called envd. AGC isolates execution with `runtimeClassName: cube`. The Manager and Gateway Services use ClusterIP.
 
-The example pins OpenKruise Agents `v0.6.0`, agent-runtime `v0.3.0`, and the E2B Python SDK `2.50.0`. The client runs in the cluster and sets the SDK's `api_url` and `sandbox_url` to the two Services. Lifecycle calls use a tenant key. Tools and files use the sandbox's envd access token. The client reads the example's bootstrap administrator key from a Kubernetes Secret to issue one tenant key.
+The example pins OpenKruise Agents `v0.6.0`, agent-runtime `v0.3.0`, and the E2B Python SDK `2.50.0`. The in-cluster SDK uses the Manager for lifecycle calls and the Gateway for commands and files. The verifier reads the bootstrap administrator key from a Kubernetes Secret to issue a tenant key for the test.
 
 The generic pool starts one Cube in advance. The persistent workflow uses zero-replica workspace templates that mount an AWV PVC at `/workspace`. The example requests `fsGroup: 1000` so the envd workload user can write to the mount.
 
@@ -88,6 +88,55 @@ make example-setup EXAMPLE=openkruise-agents-on-agc
 ```
 
 Setup verifies both Chart digests, installs the Controller, and then installs the Manager and Gateway. For the custom namespace, the script sets the Controller's webhook certificate namespace, leader election namespace, and service account identity. It filters the Ingress shipped by the Manager chart. Setup prepares the pinned SDK dependencies locally. The test uploads them to its in-cluster client Pod with `kubectl exec`.
+
+## E2B application access
+
+### Application developer
+
+Get these settings from the cluster administrator. The client uses the same SDK settings inside and outside the cluster, with URLs reachable from its own network.
+
+| Setting | Purpose |
+| --- | --- |
+| `E2B_API_URL` | Full Manager URL for creating, reconnecting to, and destroying sandboxes. |
+| `E2B_SANDBOX_URL` | Full Gateway URL for `commands.run` and file operations. |
+| `E2B_API_KEY` | Tenant key issued by the administrator and injected from the application's secret store. The SDK handles each sandbox's envd access token automatically. |
+| `E2B_TEMPLATE` | Template ID read by the sample below. A workspace template binds the assigned AWV PVC and mounts it at `/workspace`. |
+
+Install with `python -m pip install 'e2b==2.50.0'` and set the environment variables above. The following example uses an AWV template. The application backend acquires the workspace write lease before creating the sandbox. If a previous writer exists, wait for it to release the mount first.
+
+```python
+import os
+
+from e2b import Sandbox
+
+sandbox = Sandbox.create(
+    template=os.environ["E2B_TEMPLATE"],
+    timeout=300,
+    request_timeout=90,
+    metadata={"e2b.agents.kruise.io/create-on-no-stock": "true"},
+)
+try:
+    sandbox.files.write("/workspace/e2b-input.txt", "hello AGC\n")
+    sandbox.commands.run("cp e2b-input.txt e2b-result.txt", cwd="/workspace")
+    print(sandbox.files.read("/workspace/e2b-result.txt").strip())
+finally:
+    sandbox.kill()
+```
+
+Expected output is `hello AGC`. The AWV templates have zero warm replicas, so `create-on-no-stock` enables on-demand creation. To use a generic warm-pool template, set its template ID, omit this metadata, and use `/tmp` for the sample's file paths and working directory. Use `Sandbox.connect(sandbox_id)` to reconnect to a running sandbox. After deletion, wait for the AWV mount to be released, then create a replacement from the same workspace template.
+
+### Cluster administrator
+
+1. **Prepare the templates.** Create the SandboxSet in the business tenant's namespace. For an AWV task, bind the Agent's PVC in its template and make it writable at `/workspace`. This example's `make example-run` creates the test templates. Use `kubectl -n "$NAMESPACE" get svc sandbox-manager sandbox-gateway` to check the endpoints and `kubectl -n "$NAMESPACE" get sandboxset` to check the template names.
+2. **Provide two reachable URLs.** The Cookbook validates the in-cluster ClusterIP path below.
+
+   | Client location | `E2B_API_URL` | `E2B_SANDBOX_URL` |
+   | --- | --- | --- |
+   | Same cluster, using the example namespace `agc-openkruise-e2b` | `http://sandbox-manager.agc-openkruise-e2b.svc.cluster.local:8080` | `http://sandbox-gateway.agc-openkruise-e2b.svc.cluster.local:7788` |
+   | Outside the cluster, with a separately configured HTTPS entry point | `https://api.e2b.example.com` routed to Manager port `8080` | `https://gateway.e2b.example.com` routed to Gateway port `7788` |
+
+   For the upstream two-URL HTTPS setup, configure DNS reachable from the application network, route each hostname to its Service, and supply a TLS certificate covering both names. Preserve the `api.e2b.example.com` HTTP `Host` for the Manager so it can infer the base domain. Preserve the SDK's sandbox routing and authentication headers at the Gateway. The chart's `e2b.domain` sets hostnames for its bundled Ingress. The Cookbook filters out that Ingress, and the administrator configures any external entry point separately. See [OpenKruise E2B URL configuration](https://openkruise.io/kruiseagents/user-manuals/e2b-client#3-external-access-using-e2b-url-parameters).
+3. **Issue the tenant key.** Call `POST /api-keys` on the Manager with the administrator key in the `X-API-KEY` header, for example with `{"name":"orders-backend","teamName":"agc-openkruise-e2b"}`. Set `teamName` to the existing business namespace. Deliver the response's `key` through the secret store. Hand off the two full URLs, tenant key, approved template ID, and workspace path. From the application's network, use the tenant key to create a sandbox, run a command, read a file, and destroy the sandbox. See [OpenKruise API keys and teams](https://openkruise.io/kruiseagents/user-manuals/api-keys-and-teams#create-api-key).
 
 ## Run and verify
 
