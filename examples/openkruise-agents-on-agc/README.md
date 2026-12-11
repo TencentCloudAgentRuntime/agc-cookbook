@@ -18,9 +18,15 @@ The two upstream Helm charts install the Controller, Manager, and Gateway. The C
 
 The example pins OpenKruise Agents `v0.6.0`, agent-runtime `v0.3.0`, and the E2B Python SDK `2.50.0`. The client runs in the cluster and sets the SDK's `api_url` and `sandbox_url` to the two Services. Lifecycle calls use a tenant key. Tools and files use the sandbox's envd access token. The client reads the example's bootstrap administrator key from a Kubernetes Secret to issue one tenant key.
 
-The generic pool starts one Cube in advance. Two zero-replica workspace templates both reference the same existing AWV PVC at `/workspace`, with one node selected per phase. The second template is created after the first sandbox and its Pod are gone and AWV CSI confirms unpublish for that Pod and volume. The example requests `fsGroup: 1000` so the envd workload user can write to the mount.
+The generic pool starts one Cube in advance. The persistent workflow uses zero-replica workspace templates that mount an AWV PVC at `/workspace`. The example requests `fsGroup: 1000` so the envd workload user can write to the mount.
 
-ReadWriteOnce limits the volume to one node. The verification script acquires a namespace-scoped Kubernetes Lease and checks that another attempt to acquire it is rejected. Raw Manager API keys do not enforce ownership of a workspace or this Lease. The example keeps the SDK credentials inside its dedicated test namespace and runs the handoff under the operator's control.
+### One workspace per Agent
+
+Bind a dedicated SandboxSet and AWV PVC to each tenant and Agent ID. For example, Agent A mounts `agent-a-workspace` and Agent B mounts `agent-b-workspace`. Both sandboxes use `/workspace` and each writes to its own backing volume. In this design, the application backend checks that the caller can access the Agent, then uses the unmodified E2B SDK to request its assigned template. Each template has a fixed PVC reference.
+
+When an Agent moves to a different node, keep its PVC. Once the old Sandbox and Pod are gone and AWV CSI confirms unpublish, mount that PVC in the replacement Cube. Coordinate writes per workspace so Agent B can keep working on its own volume while Agent A moves. ReadWriteOnce limits where a volume can be mounted for writing. A workspace Lease coordinates writers for that workspace.
+
+The runnable test exercises a single Agent's sequential handoff. It uses two templates on different nodes to mount the same PVC in turn and verifies that a duplicate Lease acquisition is rejected. A Manager API key does not enforce Agent ownership or this Lease. Multi-Agent concurrency and workspace authorization have yet to be tested.
 
 In the pinned public v0.6.0 chart, a pool that declares the `csi` runtime does not become ready because the CSI injection template is missing. This example uses standard PVC mounting for persisted files. See the upstream [on-demand volume mounting guide](https://openkruise.io/kruiseagents/user-manuals/ondemand-volume-mount) and the [AGC workspace documentation](https://cloud.tencent.com/document/product/1814/139243).
 
@@ -33,15 +39,18 @@ flowchart LR
     Controller["Sandbox Controller"] -->|"Manage sandboxes and warm pools"| K8s
     Controller --> Cold["On-demand AGC Cube"]
     Controller --> Warm["Prewarmed AGC Cube"]
-    Controller --> A["Workspace Cube on node A"]
-    Controller --> B["Replacement Cube on node B"]
+    Controller --> A1["Agent A · node 1"]
+    Controller --> A2["Agent A · node 2"]
+    Controller --> B1["Agent B · separate Cube"]
     SDK -->|"Commands and files"| Gateway["Sandbox Gateway :7788"]
     Gateway -->|"envd :49983"| Cold
     Gateway -->|"envd :49983"| Warm
-    Gateway --> A
-    Gateway --> B
-    A -->|"Write files, then unpublish"| AWV["Same AWV PVC at /workspace"]
-    B -->|"Read and continue after unpublish"| AWV
+    Gateway --> A1
+    Gateway --> A2
+    Gateway --> B1
+    A1 -->|"Mount and write to /workspace"| AWVA["AWV PVC · agent-a-workspace"]
+    A2 -->|"Remount after node 1 unpublishes"| AWVA
+    B1 -->|"Mount its own /workspace"| AWVB["AWV PVC · agent-b-workspace"]
 ```
 
 ## Prerequisites

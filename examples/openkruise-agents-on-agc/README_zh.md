@@ -18,9 +18,15 @@ OpenKruise Agents 通过两份 Helm Chart 部署。Controller 管理 Sandbox、S
 
 示例使用 OpenKruise Agents `v0.6.0`、agent-runtime `v0.3.0` 和 E2B Python SDK `2.50.0`。SDK 运行在集群内，直接传入 Manager 的 `api_url` 和 Gateway 的 `sandbox_url`。管理接口使用租户 Key，命令和文件接口使用沙箱的 envd 访问令牌。管理员 Key 用于给示例签发租户 Key，由 Kubernetes Secret 提供。
 
-通用预热池先启动一个 Cube。持久化路径使用两份零预热副本的工作区模板，分别选择两个节点，均引用同一个 AWV PVC 并挂到 `/workspace`。旧 Sandbox 和 Pod 消失且 AWV CSI 确认对应 Pod 和卷已解挂后，才创建第二份模板。模板通过 `fsGroup: 1000` 给 envd 执行用户提供工作区写权限。
+通用预热池先启动一个 Cube。持久化路径通过工作区专属的零预热副本模板，把 AWV PVC 挂到 `/workspace`。模板通过 `fsGroup: 1000` 给 envd 执行用户提供工作区写权限。
 
-ReadWriteOnce 将卷限制在一个节点。验证脚本通过命名空间内的一把 Kubernetes Lease 串行执行，检查第二次申请同一把锁会被拒绝。Manager 的 Key 本身不会检查工作区归属或这把锁。示例把 SDK 凭据留在独立测试命名空间，由操作员运行交接脚本。
+### 每个 Agent 使用独立工作区
+
+按租户和 Agent ID 绑定专属 SandboxSet 与 AWV PVC。比如 Agent A 挂载 `agent-a-workspace`，Agent B 挂载 `agent-b-workspace`。两个沙箱内部都使用 `/workspace`，分别读写各自的底层卷。采用此方案时，由业务后端校验调用方对 Agent 的权限，再用原版 E2B SDK 请求预先绑定的模板。PVC 引用由模板固定。
+
+同一 Agent 换节点时，保留原 PVC。等旧 Sandbox 和 Pod 消失，并确认 AWV CSI 已解挂，再让新 Cube 挂回这块卷。写入权按工作区协调，Agent A 换节点时，Agent B 可以继续使用自己的盘。ReadWriteOnce 限定卷的可写节点，工作区 Lease 负责协调同一工作区的写入。
+
+当前脚本实测的是单个 Agent 的顺序交接，用两份模板在不同节点挂回同一 PVC，并验证重复获取工作区 Lease 被拒绝。Manager Key 本身不会执行 Agent 归属校验或检查该 Lease。多 Agent 并发和工作区授权尚未实测。
 
 固定版本 v0.6.0 的公开 Chart 缺少 `csi` 注入模板，声明该运行时的通用池无法就绪。持久化路径使用标准 PVC。参见[上游按需挂卷说明](https://openkruise.io/kruiseagents/user-manuals/ondemand-volume-mount)和 [AGC 工作区指南](https://cloud.tencent.com/document/product/1814/139243)。
 
@@ -33,15 +39,18 @@ flowchart LR
     Controller["Sandbox Controller"] -->|"管理 Sandbox 和预热池"| K8s
     Controller --> Cold["按需创建的 AGC Cube"]
     Controller --> Warm["预热池中的 AGC Cube"]
-    Controller --> A["节点 A 的持久化 Cube"]
-    Controller --> B["节点 B 的新 Cube"]
+    Controller --> A1["Agent A · 节点 1"]
+    Controller --> A2["Agent A · 节点 2"]
+    Controller --> B1["Agent B · 独立 Cube"]
     SDK -->|"命令和文件"| Gateway["Sandbox Gateway :7788"]
     Gateway -->|"envd :49983"| Cold
     Gateway -->|"envd :49983"| Warm
-    Gateway --> A
-    Gateway --> B
-    A -->|"写入、销毁后安全解挂"| AWV["同一 AWV PVC · /workspace"]
-    B -->|"旧节点解挂后挂回"| AWV
+    Gateway --> A1
+    Gateway --> A2
+    Gateway --> B1
+    A1 -->|"挂载并写入 /workspace"| AWVA["AWV PVC · agent-a-workspace"]
+    A2 -->|"节点 1 解挂后挂回原卷"| AWVA
+    B1 -->|"挂载自己的 /workspace"| AWVB["AWV PVC · agent-b-workspace"]
 ```
 
 ## 准备环境
