@@ -1,0 +1,14 @@
+replicaCount: 1
+fullnameOverride: sandbox-manager
+e2b:
+  domain: sandbox.agc.test
+  enableAuth: true
+  keyStorage:
+    mode: secret
+controller:
+  tag: v0.6.0@sha256:343901e4cd25a6b7dfff05d2083af26b0f498f543b79fab58047b3054a748187
+  enableShortSandboxId: false
+gateway:
+  replicaCount: 1
+  image:
+    tag: v0.6.0@sha256:6f44dc4d5bcd606b4f8989a5bb9133ed066fe46d47ba84f15558db033de4bfa9

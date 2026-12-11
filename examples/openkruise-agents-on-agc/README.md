@@ -1,0 +1,136 @@
+# Provide E2B sandboxes on AGC with OpenKruise Agents
+
+[简体中文](README_zh.md) · [Validation record](validation.md)
+
+Deploy OpenKruise Agents on Tencent Cloud Agent Cluster (AGC). Use the unmodified E2B Python SDK to claim a prewarmed Cube and run Python. In the persistent workflow, write an order report to an AGC AgentWorkspaces (AWV) volume, destroy the sandbox, and continue the same report on another node.
+
+## Demo video
+
+https://github.com/user-attachments/assets/ece71a93-bd18-4d2c-87da-aadd6172b544
+
+[Download MP4 (2:19)](media/openkruise-agents-on-agc-demo.mp4)
+
+The demo uses Xiaoyi Mandarin narration and Chinese captions. It shows a warm claim with an unchanged Pod UID and container ID, then verifies the original AWV files and updates the order total from 50 to 65 on another node.
+
+## Deployment design
+
+The two upstream Helm charts install the Controller, Manager, and Gateway. The Controller reconciles Sandbox and SandboxSet objects and maintains the warm pool. The Manager serves E2B lifecycle calls on port `8080`. The Gateway forwards command and file requests on port `7788` to `agent-runtime`, also called envd. AGC isolates execution with `runtimeClassName: cube`. The Manager and Gateway Services use ClusterIP.
+
+The example pins OpenKruise Agents `v0.6.0`, agent-runtime `v0.3.0`, and the E2B Python SDK `2.50.0`. The client runs in the cluster and sets the SDK's `api_url` and `sandbox_url` to the two Services. Lifecycle calls use a tenant key. Tools and files use the sandbox's envd access token. The client reads the example's bootstrap administrator key from a Kubernetes Secret to issue one tenant key.
+
+The generic pool starts one Cube in advance. Two zero-replica workspace templates both reference the same existing AWV PVC at `/workspace`, with one node selected per phase. The second template is created after the first sandbox and its Pod are gone and AWV CSI confirms unpublish for that Pod and volume. The example requests `fsGroup: 1000` so the envd workload user can write to the mount.
+
+ReadWriteOnce limits the volume to one node. The verification script acquires a namespace-scoped Kubernetes Lease and checks that another attempt to acquire it is rejected. Raw Manager API keys do not enforce ownership of a workspace or this Lease. The example keeps the SDK credentials inside its dedicated test namespace and runs the handoff under the operator's control.
+
+In the pinned public v0.6.0 chart, a pool that declares the `csi` runtime does not become ready because the CSI injection template is missing. This example uses standard PVC mounting for persisted files. See the upstream [on-demand volume mounting guide](https://openkruise.io/kruiseagents/user-manuals/ondemand-volume-mount) and the [AGC workspace documentation](https://cloud.tencent.com/document/product/1814/139243).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    SDK["In-cluster E2B Python SDK"] -->|"Create, connect, kill"| Manager["Sandbox Manager :8080"]
+    Manager -->|"Claim from a SandboxSet"| K8s["Kubernetes API"]
+    Controller["Sandbox Controller"] -->|"Manage sandboxes and warm pools"| K8s
+    Controller --> Cold["On-demand AGC Cube"]
+    Controller --> Warm["Prewarmed AGC Cube"]
+    Controller --> A["Workspace Cube on node A"]
+    Controller --> B["Replacement Cube on node B"]
+    SDK -->|"Commands and files"| Gateway["Sandbox Gateway :7788"]
+    Gateway -->|"envd :49983"| Cold
+    Gateway -->|"envd :49983"| Warm
+    Gateway --> A
+    Gateway --> B
+    A -->|"Write files, then unpublish"| AWV["Same AWV PVC at /workspace"]
+    B -->|"Read and continue after unpublish"| AWV
+```
+
+## Prerequisites
+
+- Kubernetes 1.29 or later with native sidecars, the `cube` RuntimeClass, and two Ready AMD64 Cube nodes with Ready AWV CSI node Pods. The nodes need the `agc.cloud.tencent.com/cube-ready=true` label.
+- An existing AWV StorageClass (default `awv-btrfs`). The example provisions a 1 GiB RWO PVC. The operator needs read access to PVs, nodes, and the AWV CSI node logs in `kube-system`.
+- A test cluster without an existing OpenKruise Agents control plane. Use a kubeconfig with permission to install CRDs, webhooks, and cluster-level RBAC.
+- `kubectl`, Helm 3, Python 3.10+, `uv`, and Make. The cluster needs access to the pinned Docker Hub images or the optional mirrors below.
+
+### Pull the images
+
+Install directly if the cluster can pull the Docker Hub images. If image pulls time out, mirror these same AMD64 digests to an accessible private registry. Set `IMAGE_MIRROR` to the registry and namespace prefix.
+
+```sh
+export IMAGE_MIRROR='YOUR_REGISTRY/YOUR_NAMESPACE'
+crane copy \
+  docker.io/openkruise/sandbox-manager@sha256:343901e4cd25a6b7dfff05d2083af26b0f498f543b79fab58047b3054a748187 \
+  "$IMAGE_MIRROR/sandbox-manager:v0.6.0"
+crane copy \
+  docker.io/openkruise/sandbox-gateway@sha256:6f44dc4d5bcd606b4f8989a5bb9133ed066fe46d47ba84f15558db033de4bfa9 \
+  "$IMAGE_MIRROR/sandbox-gateway:v0.6.0"
+crane copy \
+  docker.io/openkruise/agent-runtime@sha256:7d9a1475dd6a9c03b356bc9fe52b0984371d78feaa68f4c562adc14d585b21e9 \
+  "$IMAGE_MIRROR/agent-runtime:v0.3.0"
+export IMAGE_PULL_CONFIG='/path/to/pull-only-docker-config.json'
+```
+
+### Install
+
+Run from the Cookbook repository root. Set `NAMESPACE` to use a different fresh test namespace.
+
+```sh
+export NAMESPACE=agc-openkruise-e2b
+make example-setup EXAMPLE=openkruise-agents-on-agc
+```
+
+Setup verifies both Chart digests, installs the Controller, and then installs the Manager and Gateway. For the custom namespace, the script sets the Controller's webhook certificate namespace, leader election namespace, and service account identity. It filters the Ingress shipped by the Manager chart. Setup prepares the pinned SDK dependencies locally. The test uploads them to its in-cluster client Pod with `kubectl exec`.
+
+## Run and verify
+
+```sh
+make example-run EXAMPLE=openkruise-agents-on-agc
+kubectl -n "$NAMESPACE" get sandboxset,sandbox,pod,pvc
+```
+
+Set `AWV_STORAGE_CLASS` if your cluster uses a different AWV StorageClass name. Run the test once per fresh namespace.
+
+The script verifies that the cold template has no running Pods and that the warm template has one available Cube. The SDK uploads different input CSVs to the two sandboxes, calls `commands.run`, and reads each `result.json` back through the file API.
+
+| Check | Expected result |
+| --- | --- |
+| Cold creation and reconnect | The cold Cube returns `{"paid": 50}`. Reconnecting to the same sandbox returns the original file. |
+| Warm delivery and isolation | The warm Cube returns `{"paid": 7}`. Its Pod UID and main container ID match their values before the claim. The warm pool replenishes with a different ready Cube. Both sandboxes maintain separate files at the same path. |
+| Authentication and reclamation | An invalid Manager key and a different sandbox's file token are denied. Explicit deletion and TTL expiration remove the relevant Sandbox and Pod. |
+
+The workspace test writes `orders.csv` and `result.json` to `/workspace` on node A and verifies a total of 50. It calls `Sandbox.kill()`, confirms the Pod and Sandbox disappear, and waits for the AWV `node_unpublish_done` log that matches both the original Pod UID and the volume handle. Then it creates a new sandbox on node B with the same PVC. The SDK reads the previous CSV and result before adding a paid order and fetching the updated total of 65. The verifier checks the original result's SHA-256, PVC UID, PV name, and volume handle, plus the new node and Pod UID. It also confirms unpublish for the second sandbox.
+
+The default evidence file is `.local/$NAMESPACE/validation.json` inside the example. The workspace stores files, and the replacement starts a new process. Code Interpreter `run_code`, VM pause and resume, abrupt node failure, and public HTTPS are outside this test.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| The Controller does not become ready | Read the Controller logs. If it requests a webhook Secret in `sandbox-system`, inspect the namespace, leader election parameter, and service account identity in the deployment. |
+| The Gateway or a warm Cube stays pending | Inspect Pod events, image access, and envd readiness on port `49983`. The warm Cube requires a Cube-ready node. |
+| Create works, but commands or files fail | Check the Manager `api_url` on port `8080` and the Gateway `sandbox_url` on port `7788`. The envd access token must belong to the target sandbox. |
+| The workspace is mounted but command writes fail | Check the volume permissions and the envd user's UID/GID. This template uses `fsGroup: 1000`. |
+| The handoff waits for AWV unpublish | Check the old node's CSI logs and storage state. Keep the Lease and PVC in place until you have confirmed that the old writer stopped and the exact volume was safely unpublished. |
+
+## Clean up
+
+Check that you are operating on the example namespace before removing its templates and workloads.
+
+```sh
+kubectl -n "$NAMESPACE" delete sandboxset "$NAMESPACE-cold" "$NAMESPACE-warm" \
+  "$NAMESPACE-workspace" "$NAMESPACE-workspace-resume" --ignore-not-found
+kubectl -n "$NAMESPACE" delete sandboxes.agents.kruise.io --all --ignore-not-found
+kubectl -n "$NAMESPACE" delete pod e2b-sdk-client --ignore-not-found
+helm uninstall agents-sandbox-manager -n "$NAMESPACE" --wait
+helm uninstall agents-sandbox-controller -n "$NAMESPACE" --wait
+kubectl -n "$NAMESPACE" get pods
+```
+
+Before deleting the namespace, verify that all workspace writers are gone and CSI has finished unpublishing the volume. Deleting the namespace deletes the PVC. With the `Delete` reclaim policy, this reclaims the backing volume. To keep the workspace, keep its namespace and PVC.
+
+```sh
+kubectl delete namespace "$NAMESPACE"
+```
+
+Helm retains the Controller CRDs and the Manager's retained policy CRDs. Verify that the API group has no other users or objects before deleting the CRDs created for this test. Remove dedicated mirrors and local test credentials when you finish.
+
+See [OpenKruise Agents v0.6.0](https://github.com/openkruise/agents/releases/tag/v0.6.0), the [installation guide](https://openkruise.io/kruiseagents/installation), and the [E2B client guide](https://openkruise.io/kruiseagents/user-manuals/e2b-client).

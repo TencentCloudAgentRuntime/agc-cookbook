@@ -8,6 +8,7 @@
 
 | 我想做什么 | 接入方式 | 运行前需要什么 | 怎么确认成功 |
 | --- | --- | --- | --- |
+| [在 AGC 上用 OpenKruise Agents 提供 E2B 沙箱](examples/openkruise-agents-on-agc/README_zh.md) · [方案说明](examples/openkruise-agents-on-agc/README_zh.md#方案说明) · [架构图](examples/openkruise-agents-on-agc/README_zh.md#架构图) | E2B Python SDK、OpenKruise Agents 和 AWV | 两个 AMD64 Cube 节点、AWV 和 Helm | 领取预热 Cube，保留 AWV 文件并跨节点续写 |
 | [用多个 Agent 生成、评审并发布网页](examples/dsh-awv-pelican/README_zh.md) | DeepSeek Harness、Kubernetes Jobs 和 AWV | 已启用 AWV 的集群、镜像仓库、模型入口和 LoadBalancer 支持 | 编写和评审 Agent 共用工作区，评审通过后发布网页 |
 | [在 AGC 上运行 Multica 和 OpenCode](examples/multica-on-agc/README_zh.md) · [方案说明](examples/multica-on-agc/README_zh.md#方案说明) · [架构图](examples/multica-on-agc/README_zh.md#架构图) | Multica Helm Chart 和 Cube Runtime | AMD64 Agent 集群、AWV 和可访问的镜像仓库 | Issue 在 Cube 内执行 Bash 并回写结果，Pod 重建后原 Runtime 可以继续接单 |
 | [在 Paperclip 中为每条 Run 启动一个 Cube](examples/paperclip-on-agc/README_zh.md) · [方案说明](examples/paperclip-on-agc/README_zh.md#方案说明) · [架构图](examples/paperclip-on-agc/README_zh.md#架构图) | Paperclip Kubernetes 插件和 Agent Sandbox | AMD64 Agent 集群、Agent Sandbox、镜像仓库和 RWO 存储类 | 两条 Issue 各自在独立 Cube 执行，回传工作区文件并回收对应沙箱 |

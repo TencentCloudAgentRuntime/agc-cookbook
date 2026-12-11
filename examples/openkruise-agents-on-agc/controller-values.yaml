@@ -1,0 +1,6 @@
+replicaCount: 1
+image:
+  tag: v0.6.0@sha256:a243d436d3c01535b78dd33bc2134d9e5a01148728a91770616a75ee0094f51b
+agentRuntime:
+  image:
+    tag: v0.3.0@sha256:7d9a1475dd6a9c03b356bc9fe52b0984371d78feaa68f4c562adc14d585b21e9

@@ -2,6 +2,7 @@
 
 | Example | Level | Prerequisites | Entry point |
 | --- | --- | --- | --- |
+| [OpenKruise Agents and E2B on AGC](openkruise-agents-on-agc/README.md) · [中文](openkruise-agents-on-agc/README_zh.md) | Advanced | Two AMD64 Cube nodes, AWV, and Helm | `make setup`, then `make run` |
 | [DeepSeek Harness + AWV: pelican on a bicycle](dsh-awv-pelican/README.md) · [中文](dsh-awv-pelican/README_zh.md) | Advanced | AWV, an image registry, a model endpoint, and LoadBalancer support | `make build`, then `make run` |
 | [Multica on AGC](multica-on-agc/README.md) · [中文](multica-on-agc/README_zh.md) | Advanced | AMD64 AGC, AWV, and an accessible image registry | Deploy the Helm chart, then run `make run` |
 | [Paperclip on AGC](paperclip-on-agc/README.md) · [中文](paperclip-on-agc/README_zh.md) | Advanced | AMD64 AGC, Agent Sandbox, a registry, and RWO storage | `make setup`, then `make run` |
