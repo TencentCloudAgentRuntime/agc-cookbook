@@ -1,7 +1,7 @@
-"""Deploy two test templates and verify E2B against the live AGC services."""
+"""Verify E2B warm delivery and independent workspaces on the live AGC services."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,7 +22,7 @@ CLIENT = "e2b-sdk-client"
 LABEL = {"app.kubernetes.io/part-of": "openkruise-agents-on-agc"}
 DRIVER = "agent-workspace.tke.cloud.tencent.com"
 CSI_NODE = "agent-workspace-volume-csi-node"
-WORKSPACE = "orders-workspace"
+WORKSPACES = {"a": "agent-a-workspace", "b": "agent-b-workspace"}
 
 
 def kube(*command, data=None, timeout=30):
@@ -39,7 +39,7 @@ def make(kind, name, api="v1", **values):
             "metadata": {"name": name, "namespace": ns, "labels": LABEL}, **values}
 
 
-def template(name, replicas, *, node=None):
+def template(name, replicas, *, node=None, workspace=None):
     pod = {
         "runtimeClassName": "cube",
         "automountServiceAccountToken": False,
@@ -53,8 +53,9 @@ def template(name, replicas, *, node=None):
     }
     if node:
         pod["nodeSelector"]["kubernetes.io/hostname"] = node
+    if workspace:
         pod["securityContext"] = {"fsGroup": 1000}
-        pod["volumes"] = [{"name": "workspace", "persistentVolumeClaim": {"claimName": WORKSPACE}}]
+        pod["volumes"] = [{"name": "workspace", "persistentVolumeClaim": {"claimName": workspace}}]
         pod["containers"][0]["volumeMounts"] = [{"name": "workspace", "mountPath": "/workspace"}]
     return make("SandboxSet", name, "agents.kruise.io/v1alpha1", spec={
         "replicas": replicas, "runtimes": [{"name": "agent-runtime"}],
@@ -152,20 +153,20 @@ def create(resource):
     kube("create", "-f", "-", data=json.dumps(resource).encode())
 
 
-def acquire_workspace():
+def acquire_workspace(name):
     holder = uuid.uuid4().hex
-    lease = make("Lease", WORKSPACE, "coordination.k8s.io/v1", spec={"holderIdentity": holder})
+    lease = make("Lease", name, "coordination.k8s.io/v1", spec={"holderIdentity": holder})
     create(lease)
-    conflict = make("Lease", WORKSPACE, "coordination.k8s.io/v1", spec={"holderIdentity": uuid.uuid4().hex})
+    conflict = make("Lease", name, "coordination.k8s.io/v1", spec={"holderIdentity": uuid.uuid4().hex})
     retry = subprocess.run(["kubectl", "-n", ns, "create", "-f", "-"], input=json.dumps(conflict).encode(),
                            capture_output=True, timeout=30)
     assert retry.returncode and b"AlreadyExists" in retry.stderr, retry.stderr.decode()
-    assert get("lease", WORKSPACE)["spec"]["holderIdentity"] == holder
+    assert get("lease", name)["spec"]["holderIdentity"] == holder
     return holder
 
 
-def workspace_volume():
-    pvc = get("pvc", WORKSPACE)
+def workspace_volume(name):
+    pvc = get("pvc", name)
     assert pvc["status"]["phase"] == "Bound"
     pv = get("pv", pvc["spec"]["volumeName"])
     driver = pv["spec"]["csi"]
@@ -188,44 +189,96 @@ def await_unpublish(pod, handle):
     return until(has_completion, "AWV NodeUnpublish completion matching both the Pod and volume", seconds=150)
 
 
-def workspace_pass(name, hostname, phase):
-    create(template(name, 0, node=hostname))
-    result = client("workspace", name, phase)
-    pod_id = pod_name(result.pop("id"))
-    pod = get("pod", pod_id)
+def workspace_pod(sandbox_id, hostname, workspace):
+    pod = get("pod", pod_name(sandbox_id))
     assert ready(pod) and pod["spec"]["runtimeClassName"] == "cube"
     assert pod["spec"]["nodeSelector"]["kubernetes.io/hostname"] == hostname
-    assert any(volume.get("persistentVolumeClaim", {}).get("claimName") == WORKSPACE
-               for volume in pod["spec"]["volumes"])
-    volume = workspace_volume()
-    released = client("workspace-release")
+    claims = [volume["persistentVolumeClaim"]["claimName"] for volume in pod["spec"]["volumes"]
+              if "persistentVolumeClaim" in volume]
+    assert claims == [workspace]
+    return pod
+
+
+def release_workspace(agent, pod, volume):
+    pod_id = pod["metadata"]["name"]
+    released = client("workspace-release", agent)
     assert released["killed"] and pod_name(released["id"]) == pod_id
     until(lambda: absent(pod_id), "workspace Sandbox and Pod removal")
     await_unpublish(pod, volume[2])
-    print(f"AWV {phase}: paid={result['paid']}, Sandbox and Pod removed, NodeUnpublish confirmed.", flush=True)
-    return result, pod, volume
+    print(f"Agent {agent.upper()}: Sandbox and Pod removed, NodeUnpublish confirmed.", flush=True)
 
 
 def verify_workspace(nodes):
-    holder = acquire_workspace()
-    create(make("PersistentVolumeClaim", WORKSPACE, spec={
-        "storageClassName": args.storage_class, "accessModes": ["ReadWriteOnce"],
-        "resources": {"requests": {"storage": "1Gi"}},
-    }))
-    first, old_pod, volume = workspace_pass(ns + "-workspace", nodes[0], "initial")
-    assert workspace_volume() == volume
-    resumed, new_pod, resumed_volume = workspace_pass(ns + "-workspace-resume", nodes[1], "resume")
-    assert resumed_volume == workspace_volume() == volume
+    holders = {}
+    names = {agent: f"{ns}-workspace-{agent}" for agent in WORKSPACES}
+    for agent, node in zip(WORKSPACES, nodes):
+        claim = WORKSPACES[agent]
+        holders[claim] = acquire_workspace(claim)
+        create(make("PersistentVolumeClaim", claim, spec={
+            "storageClassName": args.storage_class, "accessModes": ["ReadWriteOnce"],
+            "resources": {"requests": {"storage": "1Gi"}},
+        }))
+        create(template(names[agent], 0, node=node, workspace=claim))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        start_a = pool.submit(client, "workspace-open", "a", names["a"])
+        start_b = pool.submit(client, "workspace-open", "b", names["b"])
+        a_id, b_id = start_a.result()["id"], start_b.result()["id"]
+    a_claim, b_claim = WORKSPACES["a"], WORKSPACES["b"]
+    old_pod = workspace_pod(a_id, nodes[0], a_claim)
+    b_pod = workspace_pod(b_id, nodes[1], b_claim)
+    a_volume, b_volume = workspace_volume(a_claim), workspace_volume(b_claim)
+    assert all(a_part != b_part for a_part, b_part in zip(a_volume, b_volume))
+
+    pair = client("workspace-pair")
+    print("Both Agents wrote and read their own AWV in overlapping operations. Cross-workspace reads were denied.",
+          flush=True)
+
+    phases = []
+
+    def write_b(phase):
+        progress = client("workspace-progress", phase)
+        phases.append(phase)
+        assert progress["id"] == b_id and progress["entries"] == phases
+        print(f"Agent B wrote and read back: {phase}", flush=True)
+
+    write_b("a-online")
+    release_workspace("a", old_pod, a_volume)
+    assert workspace_volume(a_claim) == a_volume
+    write_b("a-unpublished")
+    resume = ns + "-workspace-a-resume"
+    create(template(resume, 0, node=nodes[1], workspace=a_claim))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        replacement = pool.submit(client, "workspace-open", "a", resume)
+        write_b("a-recreating")
+        new_id = replacement.result()["id"]
+    new_pod = workspace_pod(new_id, nodes[1], a_claim)
+    assert new_id != a_id
     assert new_pod["metadata"]["uid"] != old_pod["metadata"]["uid"]
     assert new_pod["spec"]["nodeName"] != old_pod["spec"]["nodeName"]
-    assert resumed["restored_sha256"] == first["sha256"]
-    assert get("lease", WORKSPACE)["spec"]["holderIdentity"] == holder
-    kube("delete", "lease", WORKSPACE)
+    assert new_pod["spec"]["nodeName"] == b_pod["spec"]["nodeName"]
+    assert workspace_volume(a_claim) == a_volume and workspace_volume(b_claim) == b_volume
+
+    resumed = client("workspace-resume")
+    assert resumed["restored_sha256"] == pair["a"]["sha256"]
+    print("Agent A resumed on a different node with the original AWV checksum and a new result.", flush=True)
+    write_b("a-resumed")
+    b_after = workspace_pod(b_id, nodes[1], b_claim)
+    assert b_after["metadata"]["uid"] == b_pod["metadata"]["uid"]
+    assert b_after["status"]["containerStatuses"][0]["containerID"] == b_pod["status"]["containerStatuses"][0]["containerID"]
+    release_workspace("a", new_pod, a_volume)
+    release_workspace("b", b_after, b_volume)
+    for claim, holder in holders.items():
+        assert get("lease", claim)["spec"]["holderIdentity"] == holder
+        kube("delete", "lease", claim)
     return {
         "storage_class": args.storage_class, "driver": DRIVER,
-        "first": first, "resumed": resumed, "same_pvc_pv_and_volume_handle": True,
-        "different_node": True, "different_pod_uid": True, "csi_unpublish_confirmed": 2,
+        "agents_have_distinct_pvc_pv_and_volume_handles": True,
+        "concurrent_tasks": pair,
+        "first": pair["a"], "resumed": resumed, "same_pvc_pv_and_volume_handle": True,
+        "different_node": True, "different_pod_uid": True, "csi_unpublish_confirmed": 3,
         "second_lease_acquisition_rejected": True,
+        "b_same_pod_and_container": True, "b_write_checkpoints": phases,
     }
 
 

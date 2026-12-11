@@ -2,15 +2,15 @@
 
 [English](README.md) · [实测记录](validation.md)
 
-在腾讯云 Agent 集群上部署 OpenKruise Agents，用原版 E2B Python SDK 领取预热 Cube 并执行 Python。持久化任务把订单和汇总结果写入 AWV。销毁沙箱后，从另一节点挂回同一卷，读取旧文件并接着算。
+在腾讯云 Agent 集群上部署 OpenKruise Agents，用原版 E2B Python SDK 领取预热 Cube 并执行 Python。两个 Agent 并发将订单和结果写入各自的 AWV。Agent A 跨节点挂回原卷并续算时，Agent B 继续写自己的工作区。
 
 ## 演示视频
 
-https://github.com/user-attachments/assets/ece71a93-bd18-4d2c-87da-aadd6172b544
+https://github.com/user-attachments/assets/51d94ef5-e15e-46fc-8a94-d9a9dcb14213
 
-[下载 MP4（2:19）](media/openkruise-agents-on-agc-demo.mp4)
+[下载 MP4（2:14）](media/openkruise-agents-on-agc-demo.mp4)
 
-视频使用晓伊旁白和中文字幕。画面展示同一预热 Cube 的领取证据，以及换节点后从原 AWV 读回文件、将订单汇总从 50 更新到 65 的过程。
+视频使用晓伊旁白和中文字幕。画面展示两个 Agent 分盘并发、文件接口拒绝交叉读取、A 换节点时 B 继续写入，以及原版 SDK 领取预热 Cube。
 
 ## 方案说明
 
@@ -26,7 +26,7 @@ OpenKruise Agents 通过两份 Helm Chart 部署。Controller 管理 Sandbox、S
 
 同一 Agent 换节点时，保留原 PVC。等旧 Sandbox 和 Pod 消失，并确认 AWV CSI 已解挂，再让新 Cube 挂回这块卷。写入权按工作区协调，Agent A 换节点时，Agent B 可以继续使用自己的盘。ReadWriteOnce 限定卷的可写节点，工作区 Lease 负责协调同一工作区的写入。
 
-当前脚本实测的是单个 Agent 的顺序交接，用两份模板在不同节点挂回同一 PVC，并验证重复获取工作区 Lease 被拒绝。Manager Key 本身不会执行 Agent 归属校验或检查该 Lease。多 Agent 并发和工作区授权尚未实测。
+验证脚本为每个工作区分别获取 Lease，检查重复获取会被拒绝，并在交接前后验证两个 Agent 的挂载及文件令牌隔离。示例由验证客户端持有 Manager Key。Agent ID 的业务授权由接入方后端实现，Manager Key 本身不会检查工作区 Lease。
 
 固定版本 v0.6.0 的公开 Chart 缺少 `csi` 注入模板，声明该运行时的通用池无法就绪。持久化路径使用标准 PVC。参见[上游按需挂卷说明](https://openkruise.io/kruiseagents/user-manuals/ondemand-volume-mount)和 [AGC 工作区指南](https://cloud.tencent.com/document/product/1814/139243)。
 
@@ -56,7 +56,7 @@ flowchart LR
 ## 准备环境
 
 - Kubernetes 1.29 或以上，支持原生 Sidecar，具备 `cube` RuntimeClass；至少两个带 `agc.cloud.tencent.com/cube-ready=true` 标签的 Ready AMD64 Cube 节点，目标节点的 AWV CSI Pod 均须 Ready。
-- 已有 AWV StorageClass，默认 `awv-btrfs`。示例申请 1 GiB RWO PVC。执行账号需要读取节点、PV 和 `kube-system` 中的 AWV CSI 节点日志。
+- 已有 AWV StorageClass，默认 `awv-btrfs`。示例申请两个 1 GiB RWO PVC。执行账号需要读取节点、PV 和 `kube-system` 中的 AWV CSI 节点日志。
 - 一套尚未安装 OpenKruise Agents 的验证集群。安装会创建集群级 CRD、Webhook 和 RBAC，请使用有对应权限的 kubeconfig。
 - 本机有 `kubectl`、Helm 3、Python 3.10+、`uv` 和 Make。集群可拉取 Docker Hub 上固定摘要的镜像，或使用下文镜像配置。
 
@@ -106,7 +106,14 @@ kubectl -n "$NAMESPACE" get sandboxset,sandbox,pod,pvc
 | 预热池与隔离 | 预热 Cube 返回 `{"paid": 7}`。领取前后 Pod UID 和主容器 ID 一致，池子补回另一个 Ready Cube。两个沙箱的同路径文件保持独立。 |
 | 鉴权与回收 | 错误管理 Key 和另一个沙箱的文件令牌均被拒绝。主动销毁与约定超时都能回收 Sandbox 和 Pod。 |
 
-持久化任务在节点 A 将 `orders.csv` 和 `result.json` 写入 `/workspace`，结果为 50。调用 `Sandbox.kill()` 后，脚本确认 Pod 和 Sandbox 消失，并等到匹配原 Pod UID 和卷标识的 AWV `node_unpublish_done` 日志。随后在节点 B 创建新沙箱，挂回同一 PVC。SDK 先读取原 CSV 和结果，再追加一笔已支付订单并下载更新后的结果 65。脚本核对原结果文件的 SHA-256、PVC UID、PV 和卷标识，以及新节点和新 Pod UID，最后回读第二次解挂完成。
+### 双 Agent 并发、隔离和跨节点接续
+
+| 验收项 | 成功条件 |
+| --- | --- |
+| 双盘与并发读写 | 两个 Pod 分别挂载不同的 AWV PVC、PV 和卷标识。SDK 客户端的两组读写操作在时间上有重叠，同时使用 `/workspace/result.json`。A 的结果为 `{"paid": 50}`，B 的结果为 `{"paid": 7}`。 |
+| 交叉读取 | 两边都能读取自己的标记，在自己的挂载目录中看不到对方的标记。拿任一方的 envd 文件令牌读取另一方沙箱中的文件，Gateway 返回 HTTP 401 或 403。A 重建后再验一次。 |
+| A 换节点 | SDK 销毁 A，脚本确认旧 Sandbox 和 Pod 消失，并等到匹配原 Pod UID 和卷标识的 `node_unpublish_done`。新节点挂回同一块 AWV，读回原文件并核对 SHA-256。追加一笔已支付订单后得到 `{"paid": 65}`。 |
+| B 继续写入 | 分别在 A 停止前、旧实例解挂后且新实例创建前、申请新实例阶段、A 恢复后，通过 SDK 让 B 写入并读回进度。B 的 Sandbox、Pod UID 和主容器 ID 保持一致。 |
 
 默认记录写入示例目录的 `.local/$NAMESPACE/validation.json`。工作区保存文件，新沙箱启动新进程。Code Interpreter `run_code`、VM 暂停恢复、节点突发故障和公网 HTTPS 均未纳入本次测试。
 
@@ -126,7 +133,7 @@ kubectl -n "$NAMESPACE" get sandboxset,sandbox,pod,pvc
 
 ```sh
 kubectl -n "$NAMESPACE" delete sandboxset "$NAMESPACE-cold" "$NAMESPACE-warm" \
-  "$NAMESPACE-workspace" "$NAMESPACE-workspace-resume" --ignore-not-found
+  "$NAMESPACE-workspace-a" "$NAMESPACE-workspace-b" "$NAMESPACE-workspace-a-resume" --ignore-not-found
 kubectl -n "$NAMESPACE" delete sandboxes.agents.kruise.io --all --ignore-not-found
 kubectl -n "$NAMESPACE" delete pod e2b-sdk-client --ignore-not-found
 helm uninstall agents-sandbox-manager -n "$NAMESPACE" --wait

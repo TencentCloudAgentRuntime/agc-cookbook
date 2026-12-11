@@ -2,15 +2,15 @@
 
 [简体中文](README_zh.md) · [Validation record](validation.md)
 
-Deploy OpenKruise Agents on Tencent Cloud Agent Cluster (AGC). Use the unmodified E2B Python SDK to claim a prewarmed Cube and run Python. In the persistent workflow, write an order report to an AGC AgentWorkspaces (AWV) volume, destroy the sandbox, and continue the same report on another node.
+Deploy OpenKruise Agents on Tencent Cloud Agent Cluster (AGC). Use the unmodified E2B Python SDK to claim a prewarmed Cube and run Python. Run two Agents with separate AGC AgentWorkspaces (AWV) volumes. After both finish their initial orders, move Agent A to a new node while Agent B keeps writing to its own workspace.
 
 ## Demo video
 
-https://github.com/user-attachments/assets/ece71a93-bd18-4d2c-87da-aadd6172b544
+https://github.com/user-attachments/assets/51d94ef5-e15e-46fc-8a94-d9a9dcb14213
 
-[Download MP4 (2:19)](media/openkruise-agents-on-agc-demo.mp4)
+[Download MP4 (2:14)](media/openkruise-agents-on-agc-demo.mp4)
 
-The demo uses Xiaoyi Mandarin narration and Chinese captions. It shows a warm claim with an unchanged Pod UID and container ID, then verifies the original AWV files and updates the order total from 50 to 65 on another node.
+The demo uses Xiaoyi Mandarin narration and Chinese captions. It shows two Agents writing to separate volumes, the Gateway rejecting cross-workspace reads, Agent A recovering on another node, and Agent B writing during the handoff. It also shows the original SDK claiming an existing warm Cube.
 
 ## Deployment design
 
@@ -26,7 +26,7 @@ Bind a dedicated SandboxSet and AWV PVC to each tenant and Agent ID. For example
 
 When an Agent moves to a different node, keep its PVC. Once the old Sandbox and Pod are gone and AWV CSI confirms unpublish, mount that PVC in the replacement Cube. Coordinate writes per workspace so Agent B can keep working on its own volume while Agent A moves. ReadWriteOnce limits where a volume can be mounted for writing. A workspace Lease coordinates writers for that workspace.
 
-The runnable test exercises a single Agent's sequential handoff. It uses two templates on different nodes to mount the same PVC in turn and verifies that a duplicate Lease acquisition is rejected. A Manager API key does not enforce Agent ownership or this Lease. Multi-Agent concurrency and workspace authorization have yet to be tested.
+The runnable test acquires a Lease for each workspace, verifies that duplicate acquisition is rejected, and checks both Agents' mounts and file-token isolation before and after the handoff. The test launcher holds the Manager key. Application-level authorization for an Agent ID belongs to the application backend. The Manager key does not enforce this Lease.
 
 In the pinned public v0.6.0 chart, a pool that declares the `csi` runtime does not become ready because the CSI injection template is missing. This example uses standard PVC mounting for persisted files. See the upstream [on-demand volume mounting guide](https://openkruise.io/kruiseagents/user-manuals/ondemand-volume-mount) and the [AGC workspace documentation](https://cloud.tencent.com/document/product/1814/139243).
 
@@ -56,7 +56,7 @@ flowchart LR
 ## Prerequisites
 
 - Kubernetes 1.29 or later with native sidecars, the `cube` RuntimeClass, and two Ready AMD64 Cube nodes with Ready AWV CSI node Pods. The nodes need the `agc.cloud.tencent.com/cube-ready=true` label.
-- An existing AWV StorageClass (default `awv-btrfs`). The example provisions a 1 GiB RWO PVC. The operator needs read access to PVs, nodes, and the AWV CSI node logs in `kube-system`.
+- An existing AWV StorageClass (default `awv-btrfs`). The example provisions two 1 GiB RWO PVCs. The operator needs read access to PVs, nodes, and the AWV CSI node logs in `kube-system`.
 - A test cluster without an existing OpenKruise Agents control plane. Use a kubeconfig with permission to install CRDs, webhooks, and cluster-level RBAC.
 - `kubectl`, Helm 3, Python 3.10+, `uv`, and Make. The cluster needs access to the pinned Docker Hub images or the optional mirrors below.
 
@@ -106,7 +106,14 @@ The script verifies that the cold template has no running Pods and that the warm
 | Warm delivery and isolation | The warm Cube returns `{"paid": 7}`. Its Pod UID and main container ID match their values before the claim. The warm pool replenishes with a different ready Cube. Both sandboxes maintain separate files at the same path. |
 | Authentication and reclamation | An invalid Manager key and a different sandbox's file token are denied. Explicit deletion and TTL expiration remove the relevant Sandbox and Pod. |
 
-The workspace test writes `orders.csv` and `result.json` to `/workspace` on node A and verifies a total of 50. It calls `Sandbox.kill()`, confirms the Pod and Sandbox disappear, and waits for the AWV `node_unpublish_done` log that matches both the original Pod UID and the volume handle. Then it creates a new sandbox on node B with the same PVC. The SDK reads the previous CSV and result before adding a paid order and fetching the updated total of 65. The verifier checks the original result's SHA-256, PVC UID, PV name, and volume handle, plus the new node and Pod UID. It also confirms unpublish for the second sandbox.
+### Concurrent writes, isolation, and node handoff
+
+| Check | Expected result |
+| --- | --- |
+| Separate volumes and concurrent tasks | The Pod templates mount separate AWV PVCs with distinct PVs and volume handles. Two SDK client threads run overlapping write-and-read operations. Both write `/workspace/result.json`. A returns `{"paid": 50}` and B returns `{"paid": 7}`. |
+| Cross-workspace reads | Each Agent sees its own marker and cannot see the peer's marker in its mount. The Gateway returns HTTP 401 or 403 when either Agent's envd token is used for a file read on the other sandbox. These checks repeat after A is recreated. |
+| A resumes on a different node | The verifier kills A and waits for the original Sandbox and Pod to disappear and the matching CSI `node_unpublish_done`. It mounts A's original PVC on another node, verifies the prior files and SHA-256, adds one paid order, and reads `{"paid": 65}`. |
+| B keeps writing | B writes and reads back four markers before A stops, after A's old volume attachment is released and before its replacement, while A's replacement is requested, and after A resumes. B keeps the same sandbox, Pod UID, and main container ID. |
 
 The default evidence file is `.local/$NAMESPACE/validation.json` inside the example. The workspace stores files, and the replacement starts a new process. Code Interpreter `run_code`, VM pause and resume, abrupt node failure, and public HTTPS are outside this test.
 
@@ -126,7 +133,7 @@ Check that you are operating on the example namespace before removing its templa
 
 ```sh
 kubectl -n "$NAMESPACE" delete sandboxset "$NAMESPACE-cold" "$NAMESPACE-warm" \
-  "$NAMESPACE-workspace" "$NAMESPACE-workspace-resume" --ignore-not-found
+  "$NAMESPACE-workspace-a" "$NAMESPACE-workspace-b" "$NAMESPACE-workspace-a-resume" --ignore-not-found
 kubectl -n "$NAMESPACE" delete sandboxes.agents.kruise.io --all --ignore-not-found
 kubectl -n "$NAMESPACE" delete pod e2b-sdk-client --ignore-not-found
 helm uninstall agents-sandbox-manager -n "$NAMESPACE" --wait
