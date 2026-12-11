@@ -1,6 +1,6 @@
 # Mount an existing AWV when claiming a prewarmed Cube
 
-[简体中文](README_zh.md) · [Operator runbook](runbook.md) · [Validation record](validation.md)
+[简体中文](README_zh.md) · [Operator runbook](runbook.md) · [Validation record](validation.md) · [Demo video (from 1:57)](../README.md#demo-video)
 
 Use this lab when each Agent already has its own AWV and several Agents share a prewarmed pool. Each warm Cube starts with a separate empty mount directory. On claim, an in-cluster E2B adapter reserves the requested workspace for one writer, claims a ready Cube, and returns the sandbox after confirming that the Guest can see the AWV mount.
 

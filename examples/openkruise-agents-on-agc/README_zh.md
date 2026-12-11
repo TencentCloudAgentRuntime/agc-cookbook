@@ -6,11 +6,11 @@
 
 ## 演示视频
 
-https://github.com/user-attachments/assets/51d94ef5-e15e-46fc-8a94-d9a9dcb14213
+https://github.com/user-attachments/assets/14b37d58-faea-4a04-966c-e3e2a7c50088
 
-[下载 MP4（2:14）](media/openkruise-agents-on-agc-demo.mp4)
+[下载 MP4（3:35）](media/openkruise-agents-on-agc-demo.mp4)
 
-视频使用晓伊旁白和中文字幕。画面展示两个 Agent 分盘并发、文件接口拒绝交叉读取、A 换节点时 B 继续写入，以及原版 SDK 领取预热 Cube。
+视频使用晓伊旁白和中文字幕。**1:57** 开始演示原版 E2B SDK 领取预热 Cube 并挂回已有 AWV，挂载确认后才交付。**2:36** 回放 A 安全解挂到卷进入 `RemoteReady` 的过程，期间 B 在自己的盘上完成 6 次同步写入。
 
 ## 方案说明
 

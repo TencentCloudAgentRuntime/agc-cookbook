@@ -6,11 +6,11 @@ Deploy OpenKruise Agents on Tencent Cloud Agent Cluster (AGC). Use the unmodifie
 
 ## Demo video
 
-https://github.com/user-attachments/assets/51d94ef5-e15e-46fc-8a94-d9a9dcb14213
+https://github.com/user-attachments/assets/14b37d58-faea-4a04-966c-e3e2a7c50088
 
-[Download MP4 (2:14)](media/openkruise-agents-on-agc-demo.mp4)
+[Download MP4 (3:35)](media/openkruise-agents-on-agc-demo.mp4)
 
-The demo uses Xiaoyi Mandarin narration and Chinese captions. It shows two Agents writing to separate volumes, the Gateway rejecting cross-workspace reads, Agent A recovering on another node, and Agent B writing during the handoff. It also shows the original SDK claiming an existing warm Cube.
+The demo uses Xiaoyi Mandarin narration and Chinese captions. At **1:57**, the unmodified E2B SDK claims a prewarmed Cube and receives it after the existing AWV is mounted. At **2:36**, the replay shows Agent B completing six synchronized writes to its own volume while Agent A safely unmounts and its volume reaches `RemoteReady`.
 
 ## Deployment design
 

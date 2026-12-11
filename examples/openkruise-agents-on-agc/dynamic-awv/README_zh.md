@@ -1,6 +1,6 @@
 # 在领取预热 Cube 时动态挂载已有 AWV
 
-[English](README.md) · [管理员复现步骤](runbook.md) · [实测记录](validation.md)
+[English](README.md) · [管理员复现步骤](runbook.md) · [实测记录](validation.md) · [演示视频（1:57 起）](../README_zh.md#演示视频)
 
 适用于业务已经为每个 Agent 准备好独立 AWV，希望多个 Agent 共用一个预热池，在领取时挂回各自原盘的场景。预热 Cube 启动时有独立的空挂载目录。收到领取请求后，集群内的 E2B 适配服务为这一块盘登记写入权，领取原预热 Cube，并在 Guest 看到 AWV 挂载后返回沙箱。
 
