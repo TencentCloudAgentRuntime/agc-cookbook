@@ -8,6 +8,7 @@
 
 | 我想做什么 | 接入方式 | 运行前需要什么 | 怎么确认成功 |
 | --- | --- | --- | --- |
+| [在 AGC 上运行 OpenSandbox 和双 Agent 独立工作区](examples/opensandbox-on-agc/README_zh.md) · [方案说明](examples/opensandbox-on-agc/README_zh.md#方案说明) · [架构图](examples/opensandbox-on-agc/README_zh.md#架构图) | OpenSandbox SDK 1.2.0、Cube 和 AWV | 两台 AMD64 Cube 节点、OpenSandbox Controller 和 AWV | 两个 Agent 各用一块盘，A 跨节点挂回原盘时 B 持续写入 |
 | [在 AGC 上用 OpenKruise Agents 提供 E2B 沙箱](examples/openkruise-agents-on-agc/README_zh.md) · [方案说明](examples/openkruise-agents-on-agc/README_zh.md#方案说明) · [架构图](examples/openkruise-agents-on-agc/README_zh.md#架构图) | E2B Python SDK、OpenKruise Agents 和 AWV | 两个 AMD64 Cube 节点、AWV 和 Helm | 领取预热 Cube，双 Agent 独立用盘，一个换节点时另一个继续写入 |
 | [用多个 Agent 生成、评审并发布网页](examples/dsh-awv-pelican/README_zh.md) | DeepSeek Harness、Kubernetes Jobs 和 AWV | 已启用 AWV 的集群、镜像仓库、模型入口和 LoadBalancer 支持 | 编写和评审 Agent 共用工作区，评审通过后发布网页 |
 | [在 AGC 上运行 Multica 和 OpenCode](examples/multica-on-agc/README_zh.md) · [方案说明](examples/multica-on-agc/README_zh.md#方案说明) · [架构图](examples/multica-on-agc/README_zh.md#架构图) | Multica Helm Chart 和 Cube Runtime | AMD64 Agent 集群、AWV 和可访问的镜像仓库 | Issue 在 Cube 内执行 Bash 并回写结果，Pod 重建后原 Runtime 可以继续接单 |
