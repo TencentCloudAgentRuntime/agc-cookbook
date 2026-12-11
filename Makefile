@@ -6,7 +6,7 @@ EXAMPLE ?=
 .PHONY: help examples-list example-setup example-run
 
 help:
-	@printf '%s\n' 'make examples-list' 'make example-setup EXAMPLE=e2b-code-interpreter' 'make example-run EXAMPLE=e2b-code-interpreter'
+	@printf '%s\n' 'make examples-list' 'make example-setup EXAMPLE=agentscope-on-agc' 'make example-run EXAMPLE=agentscope-on-agc'
 
 examples-list:
 	@printf '%s\n' $(EXAMPLES)

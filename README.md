@@ -8,7 +8,6 @@ Runnable examples for Tencent Cloud Agent Cluster (AGC). Each example explains w
 
 | I want to | Interface | What I need | What I can verify |
 | --- | --- | --- | --- |
-| [Run Python in a sandbox](examples/e2b-code-interpreter/README.md) | E2B Python SDK through OpenKruise Agents | An existing AGC sandbox endpoint, tenant key, and Cube template | A sandbox runs a fixed Python calculation and is deleted through the API |
 | [Generate, review, and publish a page with multiple Agents](examples/dsh-awv-pelican/README.md) | DeepSeek Harness, Kubernetes Jobs, and AWV | An AWV-enabled cluster, an image registry, a model endpoint, and LoadBalancer support | Code and review Agents use the same workspace, and the page is published after review passes |
 | [Run Multica with OpenCode on AGC](examples/multica-on-agc/README.md) · [Deployment design](examples/multica-on-agc/README.md#deployment-design) · [Architecture](examples/multica-on-agc/README.md#architecture) | Multica Helm chart and a Cube Runtime | An AMD64 AGC cluster, AWV, and an accessible image registry | An Issue invokes Bash inside Cube and returns a result, and the same Runtime can accept work after Pod replacement |
 | [Run Paperclip with a Cube per Run](examples/paperclip-on-agc/README.md) · [Deployment design](examples/paperclip-on-agc/README.md#deployment-design) · [Architecture](examples/paperclip-on-agc/README.md#architecture) | Paperclip Kubernetes plugin and Agent Sandbox | AMD64 AGC, Agent Sandbox, an image registry, and an RWO StorageClass | Two Issues run in separate Cubes, return workspace files, and release their sandboxes |
@@ -18,17 +17,12 @@ Runnable examples for Tencent Cloud Agent Cluster (AGC). Each example explains w
 | [Run Open WebUI with Open Terminal on AGC](examples/open-webui-on-agc/README.md) · [Deployment design](examples/open-webui-on-agc/README.md#deployment-design) · [Architecture](examples/open-webui-on-agc/README.md#architecture) | One WebUI and two isolated Open Terminal Cubes | AMD64 AGC, Cube, CBS, and AWV | Use separate persistent workspaces from chat and verify handoff and native restore |
 | [Run AgentScope Service with Cube workspaces](examples/agentscope-on-agc/README.md) · [Deployment design](examples/agentscope-on-agc/README.md#deployment-design) · [Architecture](examples/agentscope-on-agc/README.md#architecture) | AgentScope API, Redis, and one Cube per session | AMD64 AGC, Cube, CBS, and AWV | Two sessions repair and test code in independent workspaces. A resumes its original session and AWV on another node. |
 
-The E2B example is intended for a prepared pilot environment. See its [validation record](examples/e2b-code-interpreter/validation.md) for the checks completed on this edition.
+Prepare the required configuration in the example's README, then run setup and deployment from the repository root.
 
 ```sh
 make examples-list
-make example-setup EXAMPLE=e2b-code-interpreter
-```
-
-Configure the example as described in its README, then run it from the root:
-
-```sh
-make example-run EXAMPLE=e2b-code-interpreter
+make example-setup EXAMPLE=agentscope-on-agc
+make example-run EXAMPLE=agentscope-on-agc
 ```
 
 You can also enter the example directory and run `make setup` and `make run`. See the [example index](examples/README.md) for prerequisites and entry points.
