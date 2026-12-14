@@ -2,13 +2,13 @@
 
 [English](README.md) · [推荐 · 节点级 CFS-CSI](cfs-node/README_zh.md) · [动态 AWV](dynamic-awv/README_zh.md) · [静态 NFS](cfs-subpath/README_zh.md) · [实测记录](validation.md)
 
-**推荐使用[节点级 CFS-CSI 六步教程](cfs-node/README_zh.md)。** 两个 Agent 通过原版 E2B SDK 从同一个 SandboxSet 领取预热 Cube。业务后端按 Agent 传入 `subPath`，将腾讯云 CFS 上各自的目录挂到 `/workspace`。管理员只需在 AGC 安装一次托管 CFS 组件，各 Cube 无需单独运行驱动。
+**推荐使用[节点级 CFS-CSI 六步教程](cfs-node/README_zh.md)。** 两个 Agent 通过原版 E2B SDK 从同一个 SandboxSet 领取预热 Cube。业务后端按 Agent 传入 `subPath`，将腾讯云 CFS 上各自的目录挂到 `/workspace`。管理员只需在 AGC 安装一次托管 CFS 组件，各 Cube 无需单独运行驱动。 **业务方直连打过补丁的 Manager，无需本机适配器。**
 
 ## 演示视频
 
 https://github.com/user-attachments/assets/009d0e5c-7a4a-412e-abe7-b0395163bb8d
 
-[下载 MP4（03:18）](media/openkruise-agents-on-agc-demo.mp4) · 晓伊中文旁白和字幕。视频按第二轮集群实测记录回放。[查看六步教程](cfs-node/README_zh.md)
+[下载 MP4（03:18）](media/openkruise-agents-on-agc-demo.mp4) · 晓伊中文旁白和字幕。历史录像展示早期本机适配器流程。当前直连步骤见教程。[查看六步教程](cfs-node/README_zh.md)
 
 - **01:08**　原版 E2B SDK 领取预热 Cube，按 Agent 动态传入 `subPath`。
 - **02:17**　A 解挂时 B 继续写入，时间轴标出节点解挂调用期间的 11 条记录。
@@ -20,25 +20,25 @@ https://github.com/user-attachments/assets/009d0e5c-7a4a-412e-abe7-b0395163bb8d
 
 | 业务需要 | 领取时传什么 | 管理员准备什么 |
 | --- | --- | --- |
-| [节点级 CFS-CSI · 推荐](cfs-node/README_zh.md) | `workspace-pool`、PV 与 `subPath`，经本机适配器 | 安装 AGC 托管 CFS 组件，两个节点复用同一个云端文件系统 |
+| [节点级 CFS-CSI · 推荐](cfs-node/README_zh.md) | `workspace-pool`、PV 与 `subPath`，直连定制 Manager | 安装 AGC 托管 CFS 组件，两个节点复用同一个云端文件系统 |
 | [每个助手有独立工作盘](dynamic-awv/README_zh.md) | 模板名和自己的 PVC 名 | 每个 Agent 一块 AWV。单卷单写，正常释放后可跨节点挂回 |
 | [静态 NFS 与 bind mount](cfs-subpath/README_zh.md) | 模板名和获准使用的子目录 | 一个 CFS 文件系统、一份 RWX PVC、每个 Agent 一个目录 |
 | [创建时固定挂盘](static-awv/README_zh.md) | 绑定指定 PVC 的模板名 | 每个工作区一份专用模板，按需启动，无需动态挂载组件 |
 
 [单块 AWV 分目录实验](experiments/awv-subpath/README_zh.md)仅验证了同节点分发。需要跨节点并发共享文件系统时选 CFS。
 
-> **验证范围**　节点级 CFS-CSI 通过本机适配器协调领取、发布与解挂。原版 SDK 无需修改。仅用于可信的专用测试集群，节点客户端具备 CSI socket 调用权限。未验证不可信租户隔离、适配器高可用、超时回收或节点故障接管。
+> **验证范围**　原版 E2B Python 2.50.0，Cube 适配控制面、[定制 Manager](cfs-node/manager/manager.patch) 和两节点客户端 DaemonSet。六步教程使用单副本，另有[双副本、目录授权与到期回收实验](cfs-node/ha/README_zh.md)。原版 v0.6.0 Chart 单独安装不含此能力。
 
 ## 架构图
 
 ```mermaid
 flowchart LR
-    SDK["业务后端 · E2B SDK"] -->|"模板、PV、subPath"| API["本机生命周期适配器"]
-    API -->|"仅领取预热库存"| M["OpenKruise Manager"]
+    SDK["业务后端 · 原版 E2B SDK"] -->|"模板、PV、subPath"| M["定制 OpenKruise Manager"]
+    M -->|"检查标记、正常解挂"| H["Cube 内 guest-mount-admin"]
     M --> Pool["workspace-pool · 一个 SandboxSet"]
     Pool --> A["Cube A · /workspace"]
     Pool --> B["Cube B · /workspace"]
-    API -->|"按 Pod UID 和节点调用"| Client["每节点一个 CSI 客户端"]
+    M -->|"按 Pod UID 和节点调用"| Client["每节点一个 CSI 客户端"]
     Client -->|"发布与解挂"| CSI["AGC 托管 CFS 节点插件"]
     CSI -->|"挂载 /agent-a"| A
     CSI -->|"挂载 /agent-b"| B
@@ -47,13 +47,13 @@ flowchart LR
     G --> B
 ```
 
-适配器校验目录归属，从 Manager 领取预热 Cube，再通过所在节点的插件挂载子目录。确认 Cube 内的挂载和原目录标记后才交付。释放时先停写、在 Cube 内解挂，再调用节点插件的 `NodeUnpublishVolume`，最后通知 Manager 释放沙箱。
+Manager 只领取预热库存，按 Pod UID 和节点找到对应的 CSI 客户端。确认挂载已传播至 Cube 并读到正确的目录标记后才返回。业务停写并调用 `kill()` 后，Manager 先确认 Cube 内解挂，再调用节点插件的 `NodeUnpublishVolume`，最后删除沙箱。
 
 ## 业务方如何接入
 
 ### 推荐方案 · 领取时选择 CFS 目录
 
-按[六步教程](cfs-node/README_zh.md)运行 `bash run.sh`。以下是 [verify.py](cfs-node/verify.py) 中 A 的请求示例，仅在适配器运行期间有效。B 使用 `41982` 和 `agent-b`。两个回环端口共用已有测试 Key，仅模拟业务映射。实际业务应由可信后端根据已认证的 Agent 查表选择目录。
+按[六步教程](cfs-node/README_zh.md)准备环境。A、B 使用相同的 Manager、Gateway 和测试 Key。B 只需将 [A 的请求](cfs-node/verify.py)中 `agent-a` 改为 `agent-b`。两个目录共用一把 Key，业务后端必须自行校验归属。
 
 ```python
 import json, os
@@ -62,7 +62,7 @@ from e2b import Sandbox
 s = Sandbox.create(
     "workspace-pool", timeout=600, request_timeout=105,
     api_key=os.environ["E2B_API_KEY"],
-    api_url="http://127.0.0.1:41981", sandbox_url="http://127.0.0.1:41988",
+    api_url=os.environ["E2B_API_URL"], sandbox_url=os.environ["E2B_SANDBOX_URL"],
     metadata={
         "e2b.agents.kruise.io/create-on-no-stock": "false",
         "e2b.agents.kruise.io/csi-volume-config": json.dumps([{
@@ -130,7 +130,7 @@ sandbox = Sandbox.create(
 
 1. 在 AGC 控制台选择 **集群组件 → 存储 → CFS → 完成**，确认目标节点均已注册驱动。
 2. 准备腾讯云 CFS 和一对 RWX PV/PVC。用 `bash preflight.sh` 在每个节点核对 UID 0 和 1000 的读取权限。
-3. 在专用的 Cube 适配控制面按[完整步骤](cfs-node/README_zh.md)部署节点客户端、预热池和本机适配器，验证领取、解挂与独立回读。无需配置 `csi` 注入模板。
+3. 按[完整步骤](cfs-node/README_zh.md)部署独立 Manager、节点客户端 DaemonSet 和预热池，向业务方提供 Manager 地址、Gateway 地址、Key、模板名和获准目录。无需 `csi` 注入模板。
 
 ### 独立工作盘 · AWV 部署与连接信息
 
@@ -162,7 +162,7 @@ make example-run EXAMPLE=openkruise-agents-on-agc
 
 管理员在内部 Manager 的 `POST /api-keys` 用管理员 Key 签发业务 Key，`teamName` 指向已存在的业务命名空间。脚本将业务 Key 的摘要与获准 PVC 或目录绑定，详见[签发脚本](dynamic-awv/create_validation_keys.py)。管理员 Key 只留在管理侧。保留 Manager 的访问限制，避免绕过工作区授权。验证用 Key 和证据保存在示例目录的 `.local/$NAMESPACE/`，不要提交。
 
-外部域名仅示意。管理员需另行配置 DNS、TLS、路由和访问控制，保留 SDK 路由头和认证头，并从业务网络复测。CFS 适配服务仅监听本机，实验结束即停止，不能直接作为外部入口。[上游双 URL 指南](https://openkruise.io/kruiseagents/user-manuals/e2b-client#3-external-access-using-e2b-url-parameters)
+外部域名仅示意。管理员需另行配置 DNS、TLS、路由和访问控制，保留 SDK 路由头和认证头，并从业务网络复测。CFS 直连实验使用集群内 Service，请勿暴露至公网。[上游双 URL 指南](https://openkruise.io/kruiseagents/user-manuals/e2b-client#3-external-access-using-e2b-url-parameters)
 
 本例只预登记 A、B 两个 Agent，使用新建测试盘模拟已有工作区。接入更多 Agent 时，需把示例中的固定盘名、目录白名单和 RBAC 授权替换成可信的租户与工作区登记服务。不要让客户端根据任意路径选盘。模板数量按运行环境划分，预热副本按并发量配置，独立工作盘数量按需持久化的 Agent 数量配置。
 
@@ -179,7 +179,7 @@ make example-run EXAMPLE=openkruise-agents-on-agc
 
 ## 运行和验收
 
-**节点级 CFS-CSI**　[两轮实测](cfs-node/validation.json)均复用原预热 Pod 和容器。A、B 各并发写入 24 条记录。A 的 `kill()` 期间，B 分别写入 47 条和 44 条。释放后通过独立只读 PVC 核对了全部记录。
+**节点级 CFS-CSI**　[直连复测](cfs-node/validation.json)中，A、B 分别复用两台节点上的原预热 Cube，各并发写入 24 条。A 从开始解挂至节点确认期间，B 完成 15 次 `fsync`。独立只读 PVC 回读全部 800 条连续写入。
 
 **动态 AWV**　原版 SDK 实测，A 重领前后模板 UID、PVC UID、PV UID 和卷标识一致，节点及 Pod 改变。A 从 41 续写到 42。B 在交接期间写入 **54 条**，全程 59 条重新挂载后逐行一致。该实验主动调整空闲副本，未模拟节点故障。参见[证据与时间窗口](validation.md)。
 

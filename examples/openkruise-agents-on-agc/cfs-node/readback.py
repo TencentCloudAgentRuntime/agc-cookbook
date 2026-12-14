@@ -9,7 +9,7 @@ from settings import kubectl_args
 state = Path(os.environ["CFS_STATE"])
 events = {e["event"]: e for e in map(json.loads, (state/"test.jsonl").read_text().splitlines())}
 run = events["sdk"]["run_id"]
-assert "b_kill_finished" in events and not json.loads((state/"leases.json").read_text())
+assert "b_kill_finished" in events
 
 
 def read(path):

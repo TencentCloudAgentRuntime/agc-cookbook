@@ -1,8 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/probe"
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -ldflags='-s -w' -o "$CFS_STATE/cfs-csi" .
-sha=$(shasum -a 256 "$CFS_STATE/cfs-csi" | awk '{print $1}')
-for i in 0 1; do
-    gzip -1 -c "$CFS_STATE/cfs-csi" | kubectl --context "$KUBE_CONTEXT" -n "$AWV_NAMESPACE" exec -i "cfs-operator-$i" -- sh -ec 'gzip -d > /tmp/cfs-csi.new; chmod 500 /tmp/cfs-csi.new; echo "$1  /tmp/cfs-csi.new" | sha256sum -c -; mv -f /tmp/cfs-csi.new /tmp/cfs-csi' sh "$sha"
-done
+cd "$(dirname "$0")"
+S=${CFS_STATE:?}
+upstream=a1e0811323b71fd9a54efe26b0f4baf19106c84e
+if [[ -z "${AGENTS_SRC:-}" ]]; then
+  AGENTS_SRC="$S/upstream"
+  if [[ ! -d "$AGENTS_SRC/.git" ]]; then
+    git clone --depth 1 -b v0.6.0 https://github.com/openkruise/agents.git "$AGENTS_SRC"
+  fi
+fi
+test "$(git -C "$AGENTS_SRC" rev-parse HEAD)" = "$upstream"
+work=$(mktemp -d "$S/build.XXXXXXXX")
+git -C "$AGENTS_SRC" archive "$upstream" | tar -xf - -C "$work"
+patch="$PWD/manager/manager.patch"
+ha_patch="$PWD/ha/leases.patch"
+export CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+(cd "$work"
+ git init -q
+ git apply --check "$patch"
+ git apply "$patch"
+ if test "${CFS_HA:-no}" = yes; then
+   git apply --check "$ha_patch"
+   git apply "$ha_patch"
+ fi
+ test -s pkg/servers/e2b/agc_cfs.go
+ go build -mod=readonly -trimpath -ldflags='-s -w' -o "$S/manager" ./cmd/sandbox-manager)
+gzip -1c "$S/manager" > "$S/manager.gz"
+(cd probe; go build -mod=readonly -trimpath -ldflags='-s -w' -o "$S/probe" .)
+gzip -9c "$S/probe" | split -b 700000 - "$S/chunk"

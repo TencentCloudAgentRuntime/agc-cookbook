@@ -1,30 +1,33 @@
-# Recommended · Mount a directory at claim time with node-level CFS CSI
+# Claim a warm Cube with a CFS directory directly through Manager
 
-[简体中文](README_zh.md) · [OpenKruise Agents](../README.md) · [Evidence](validation.json) · [Demo video (03:18)](../README.md#demo-video)
+[简体中文](README_zh.md) · [OpenKruise Agents](../README.md) · [Evidence](validation.json)
 
-Install the managed **CFS** add-on once. Two Agents use the unmodified E2B SDK and the same `workspace-pool`. Each sees its own directory, `/agent-a` or `/agent-b`, at `/workspace`. No CFS driver runs in either Cube.
+**One template, one RWX PV/PVC pair and two directories.** Both clients use the same Manager URL. Change only `subPath`. Keep the original SDK and install the [v0.6.0 Manager patch](manager/manager.patch) and node client DaemonSet. The stock chart alone does not provide this integration.
+
+[Advanced lab · dual Managers, workspace authorization and expiry](ha/README.md). Choose one mode per namespace. Both use the same resource names.
 
 ```mermaid
 flowchart LR
-  SDK["Trusted backend · E2B SDK"] -->|"create / kill"| API["Local adapter"]
-  API -->|"Warm claims only"| M["OpenKruise Manager"]
-  API -->|"Pod UID and node"| O["Node CSI client"]
-  O -->|"Publish / Unpublish"| D["Managed CFS DaemonSet"]
-  D -->|"NFSv4 directory"| S["Mount under Pod emptyDir"]
-  S -->|"Propagation + virtiofs"| C["Cube /workspace"]
-  SDK -->|"Commands and files"| G["Gateway"]
-  G --> C
+  SDK["E2B Python 2.50.0"] -->|"create / kill"| M["cfs-direct-manager"]
+  M -->|"warm only"| P["workspace-pool"]
+  M -->|"Pod UID + node + folder"| N["cfs-direct-node · DaemonSet"]
+  N -->|"CSI socket"| D["AGC CFS node plugin"]
+  D -->|"NFSv4 subdirectory"| V["Pod emptyDir → virtiofs → /workspace"]
+  M -->|"check / detach"| H["guest-mount-admin"]
+  H --> V
+  SDK -->|"commands / files"| G["sandbox-gateway"]
+  G --> P
 ```
 
-[adapter.py](adapter.py) validates `subPath` in the SDK request and supplies the corresponding `path` to the node driver. The Pod’s `volumeMounts` stay unchanged. Each Cube receives only the selected directory. Run the [static NFS lab](../cfs-subpath/README.md) separately because it uses the same pool name.
+Use a dedicated trusted lab. Manager resolves the server from the bound PV and maps an allowlisted `subPath` to the CSI `path`. Node clients access the CSI socket. The Cube runs no CFS driver. A privileged mount helper shares the guest PID namespace. Guest and node requests use distinct temporary HMAC keys over unencrypted internal HTTP. Keep the lab private and run only trusted code.
 
-**Trusted lab only.** A read-only socket directory still allows CSI operations. Each Cube shares a PID namespace with a `guest-mount-admin` helper for orderly unmounts. Two loopback ports simulate A and B with one existing Manager key. They provide no tenant authentication. Never expose these endpoints. Production needs authenticated workspace ownership, restricted node operations, durable leases and automated failure recovery.
+One Manager replica admits one test key for both directories. Reservations rely on process memory and Sandbox labels. The key can select either folder. Filesystem checks do not establish tenant authorization. Keep other Managers away from the pool. TTL cleanup, restart recovery, node failures, pause/resume and HA are outside this test.
 
 ## 1. Install the managed node plugin
 
 In the AGC console, select the cluster, then **集群组件 → 存储 → CFS（腾讯云文件存储）→ 完成**. If installed, check readiness. Avoid duplicate driver registration. Provision the filesystem separately.
 
-Use a dedicated Cube-compatible OpenKruise Agents v0.6.0 installation with long sandbox IDs, Manager, Gateway and `sandbox-injection-config` in one namespace. Both AMD64 Cube nodes must be able to pull the injected runtime and [pool images](manifests.py). Use Bash, kubectl, jq, Go 1.23+, Python 3.12, gzip and shasum on an admin host with lab management, PV read and Pod exec privileges. Start at the repository root, substitute your values and keep the same shell.
+Use a dedicated Cube-compatible OpenKruise Agents v0.6.0 installation with long sandbox IDs, Manager, Gateway and `sandbox-injection-config` in one namespace. Both AMD64 Cube nodes must be able to pull the injected runtime and [pool images](manifests.py). Use Bash, kubectl, jq, Go 1.25.9+, Python 3.12, Git, OpenSSL, split, gzip and shasum on an admin host with lab management, PV read and Pod exec privileges. Start at the repository root, substitute your values and keep the same shell.
 
 ```bash
 cd examples/openkruise-agents-on-agc/cfs-node
@@ -66,25 +69,30 @@ Compare the PV host with the console mount target. The preflight uses kubelet to
 
 On one node with `root_squash`, a regular PVC reader failed as UID 0 and succeeded as UID 1000. Inside the Cube both reads failed. Check the [CFS permission group](https://cloud.tencent.com/document/product/582/10951), source IP, ownership and directory search permissions. Use dedicated nodes where both the administration probe and workload have access. Avoid blanket root permissions or mode 0777.
 
-## 4. Deploy two warm replicas
+## 4. Deploy the dedicated Manager, node clients and warm pool
+
+Continue in the Bash shell from step 3. Supply an existing `E2B_API_KEY` securely. Enable authentication on the original Manager. Its service account needs read access to Pods, Sandboxes, PVs and PVCs. The script expects the single-container `sandbox-manager` Deployment used in this lab and reuses the existing control plane and storage.
 
 ```bash
 export CONFIRM_DEDICATED_MANAGER=yes
-python3 manifests.py pool | jq '.items[] | select(.kind=="SandboxSet")'
+export CFS_RUNTIME_REPO=docker.io/openkruise/agent-runtime
+test -n "${E2B_API_KEY:?}"
 bash deploy.sh
+k get deploy/cfs-direct-manager svc/cfs-direct-manager
+k get ds cfs-direct-node
+k get pod -l placement=cfs-workload -o wide
 ```
 
-[deploy.sh](deploy.sh) runs a server dry run, saves the original `agent-runtime` hook and redirects envd logs to the workload's `/tmp` with shared PID namespaces. Each selected node gets a temporary [CSI client](probe/main.go). Workload Cubes do not receive the socket. The internal `/mnt/awv` name comes from shared helper code. No AWV is required. If the private mirror is unavailable and the runtime image is digest-pinned, set `export CFS_RUNTIME_REPO=docker.io/openkruise/agent-runtime` before deployment to retain the digest and change its repository. Check both Cubes are Ready on distinct nodes.
+[Build](build.sh) pins upstream `a1e0811`. Optionally point `AGENTS_SRC` at a local Git checkout of this commit. [Deployment](manager/prepare.sh) creates an independent ClusterIP Service and installs clients on exactly two nodes using the managed plugin. It backs up and adjusts the shared PID startup hook and preserves the image digest when changing repositories. A SHA256-checked Manager binary lives on an ephemeral volume. The node binary uses ConfigMap chunks. Recreating the Manager Pod loses the staged binary. Check for 2/2 clients and two warm Pods on distinct nodes.
 
-## 5. Pass subPath through the original E2B SDK
+## 5. Connect directly from the application
 
-Supply an existing `E2B_API_KEY` securely. The entry point starts local forwards and the adapter, runs [verify.py](verify.py), releases both sandboxes and checks independent readback. Keep loopback ports 41980, 41981, 41982 and 41988 free.
+Provide both URLs, the existing key, template `workspace-pool`, PV name and permitted directory. `run.sh` forwards the two ports to loopback for testing without any local adapter. For an in-cluster client, set the environment variables below and replace `NS` with the actual namespace.
 
-```bash
-bash run.sh
-```
-
-This excerpt illustrates the request for A while the adapter is running. B uses port 41982 and `agent-b`. Only the trusted backend should select mappings.
+| SDK | Cluster DNS | kubectl port-forward |
+| --- | --- | --- |
+| `E2B_API_URL` | `http://cfs-direct-manager.NS.svc:8080` | `http://127.0.0.1:42880` |
+| `E2B_SANDBOX_URL` | `http://sandbox-gateway.NS.svc:7788` | `http://127.0.0.1:42888` |
 
 ```python
 import json, os
@@ -93,7 +101,7 @@ from e2b import Sandbox
 s = Sandbox.create(
     "workspace-pool", timeout=600, request_timeout=105,
     api_key=os.environ["E2B_API_KEY"],
-    api_url="http://127.0.0.1:41981", sandbox_url="http://127.0.0.1:41988",
+    api_url=os.environ["E2B_API_URL"], sandbox_url=os.environ["E2B_SANDBOX_URL"],
     metadata={
         "e2b.agents.kruise.io/create-on-no-stock": "false",
         "e2b.agents.kruise.io/csi-volume-config": json.dumps([{
@@ -108,23 +116,23 @@ finally:
     s.kill()
 ```
 
-Before returning a sandbox the adapter verifies the PV/PVC binding, Pod UID and node, calls `NodePublishVolume`, and checks both the guest mount and marker. Inspect failed claims in step 6. Never hand out an empty directory on failure.
+For B use `agent-b`. Disable cold creation on pool exhaustion. After the native claim, Manager resolves the Pod UID and node and waits for both the propagated virtiofs mount and `.workspace-id`. The guest helper reads the marker with GID 1000. Stop writers and call `kill()` explicitly. Guest unmount precedes node `NodeUnpublishVolume` and Sandbox deletion. Send `subPath` inside metadata, never as a top-level SDK argument.
 
-## 6. Verify release and persistence
+## 6. Verify release and clean up
 
 ```bash
-jq -r '[.event,.agent,.uid,.node] | @tsv' .lab/adapter.jsonl
-jq 'select(.event=="claimed" or .event=="b_kept_writing")' .lab/test.jsonl
-cat .lab/leases.json
-k get pods -l placement=cfs-workload -o wide
+bash run.sh
+cat .lab/proof.json .lab/readback .lab/busy.jsonl
+k get sandbox -L agents.kruise.io/sandbox-claimed
+k logs deploy/cfs-direct-manager -c controller | grep 'CFS done'
 ```
 
-Compare Pod UID, container ID, restarts and node before and after claim. A and B each write 24 records concurrently. After A stops writing, the adapter unmounts in the guest, calls `NodeUnpublishVolume` and releases A through Manager. B writes 200 records across this window. After both releases the [independent reader](readback.py) compares all records via a read-only PVC. Expect `{}` in the lease file. Do not force unmounts or directly delete active Pods.
+[SDK tests](verify.py) compare Pod UID, container ID, restart count and node before and after the claim. They reject unknown paths and duplicate claims. A and B each write 24 concurrent records and check sibling visibility and relative symlinks. [Timing checks](proof.py) correlate Manager events by UID with completed fsyncs on B. Synchronize node clocks. [Independent readback](readback.py) checks the read-only PVC after release. All 800 records matched. B completed 15 fsyncs during A’s detach window, including 10 within the node RPC. Counts vary with timing.
 
-**Measured on 2026-12-14.** Managed add-on 1.1.15 and node driver v2.0.16 were Ready on 6/6 nodes. Both runs used two lab nodes with existing `no_root_squash` rules. B recorded 47 and 44 writes during A’s `kill()` calls respectively. In the replay, 11 timestamps fell within the node unpublish client invocation and 155 followed A’s release. These windows include client overhead and do not measure driver latency. The pool replenished two Ready replicas.
+[Busy mount test](busy.py) keeps a process in the workspace. The first release must return 503 while the sandbox remains readable. Retry after the process exits. On failure keep `.lab`, Manager and clients, inspect guest and node mounts by UID, stop writers and retry through the same Manager. Avoid forced deletion. Only after all claims have detached, run the command below. It restores the original hook and retains the managed driver, PV, PVC and CFS data. Archive `.lab` and use a clean directory for a new deployment.
 
-On failure preserve `.lab` and the clients. Stop writers and inspect leases, Pod UID, PV identity and driver logs. Only for confirmed published mounts awaiting release, run `kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" port-forward svc/sandbox-manager 41980:8080` in a separate shell with the same context and namespace, then `python3 recover.py a` or `python3 recover.py b` in the original shell. Reconcile uncertain states manually. Expiry, crashes and rescheduling are outside this lab.
+```bash
+CONFIRM_ALL_RELEASED=yes bash cleanup.sh
+```
 
-After a successful test run `bash cleanup.sh` to retire the pool, clients and reader and restore the hook. The managed add-on, filesystem, PV/PVC and data remain. Use a fresh working directory for another run to preserve the backup.
-
-Optional Make entry points use the same dedicated control plane. Complete steps 1 and 2 and export `CFS_SERVER`, `CONFIRM_DEDICATED_MANAGER=yes` and both nodes. From the example directory use `make setup MODE=cfs-node` for preflight and deployment in steps 3 and 4. Supply the test key and run `make run MODE=cfs-node` in place of `bash run.sh`. Run cleanup from `cfs-node`.
+Alternatively, from the example directory run `make setup MODE=cfs-node` for steps 3–4 after setting all variables, including `CFS_SERVER` and the existing test key. Run `make run MODE=cfs-node` for verification. Use the same shell for cleanup.

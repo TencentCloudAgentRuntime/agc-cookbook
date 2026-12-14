@@ -8,20 +8,29 @@
 
 [六步教程](cfs-node/README_zh.md) · [Guide](cfs-node/README.md) · [实测记录 / Evidence](cfs-node/validation.json)
 
-AGC 托管 CFS 组件 1.1.15，节点插件 v2.0.16，6/6 就绪。原版 E2B SDK 通过本机适配器领取不同节点上的两个预热 Cube。两轮均复用了原 Pod UID 和容器 ID，目录标记正确，释放后独立 PVC 逐条回读一致。
+原版 E2B Python 2.50.0 通过同一入口直连[定制 Manager](cfs-node/manager/manager.patch)。第一阶段用两个固定客户端，第二阶段换成双节点 DaemonSet，再用 Cookbook 脚本复跑。三轮都在两个不同节点命中预热库存，Pod UID、容器 ID、重启次数及节点保持不变。两边同时写同名文件，独立只读 PVC 逐条核对成功。
 
-| 验收项 / Check | 首次通过 / First pass | 脚本复跑 / Replay |
-| --- | ---: | ---: |
-| 各 Agent 并发写入 / Concurrent records per Agent | 24 | 24 |
-| A 调用 `kill()` 期间 B 的写入 / B during A’s release | 47 | 44 |
-| B 后续写入测试总数 / B writer total | 200 | 200 |
-| 剩余租约 / Remaining leases | 0 | 0 |
+The unmodified SDK used a single patched Manager endpoint. All three runs reused two warm Cubes on different nodes with unchanged Pod UIDs, container IDs and restart counts. The two directories held distinct contents under the same filename. A read-only PVC mount verified each record after both releases.
 
-The unmodified SDK used a local adapter, two warm Cubes on different nodes and one existing test key. Both runs retained Pod and container identities and passed independent readback. The release window includes client overhead. Tenant isolation was outside the test.
+| 指标 / Metric | 固定客户端 / Fixed | DaemonSet | 教程复跑 / Replay |
+| --- | ---: | ---: | ---: |
+| A、B 各自并发写入 / Records per Agent | 24 | 24 | 24 |
+| B 连续写入 / Progress records | 200 | 800 | 800 |
+| B 在 A 解挂期间的样本 / During guest detach through node ACK | 0 | 11 | 15 |
+| 其中节点 RPC 内 / Within node RPC | 0 | 5 | 10 |
+| B 在节点确认后 / After node ACK | 197 | 754 | 730 |
 
-首次选中的一个节点匹配 `root_squash`，驱动发布成功后 Cube 无法读取目录标记，适配器拒绝交付。未调整权限组，两轮通过均使用另外一组权限匹配的节点。
+前两轮采集写入前的时间，第一轮每 200 ms 采样，未命中更短的解挂窗口。复跑按 `fsync` 返回时刻计数，依赖跨节点时钟同步。挂载被占用时显式释放返回 503，原工作区仍可读，进程退出后重试成功。托管驱动及 Manager 日志核对了 12 组发布和解挂，包括 4 次就绪未通过的回滚。旧视频演示本机适配器。
 
-On one initial node with `root_squash`, the adapter withheld the Cube after a successful publish because it could not read the marker. Both successful runs used nodes with existing compatible rules. No CFS permission changes were made.
+The first two runs timestamped writes before submission. The first sampled every 200 ms and missed the shorter detach interval. Replay timestamps were captured after fsync returned and rely on synchronized clocks. Busy mounts returned 503 and preserved access until retry. Driver and Manager logs covered 12 publish/unpublish pairs including four pre-delivery rollbacks. The older video shows the former adapter.
+
+## 双 Manager 与动态 CFS · Two Managers and dynamic CFS
+
+[中文](cfs-node/ha/README_zh.md) · [English](cfs-node/ha/README.md) · [Results](cfs-node/ha/evidence.json)
+
+同一目录在两个副本间仅一个领取成功。删除完成领取的 Manager Pod 后，另一副本通过原 ID 接管并安全释放。30 秒到期的沙箱由 Manager 回收，再次领取读回原文件。单独的跨节点 VM 恢复测试保留了原进程与内存，动态 CFS 重挂未通过，未交付空目录。
+
+One replica won the directory race. After deletion of that Manager Pod in a separate takeover test, its peer reconnected and released the original sandbox. A 30-second abandoned claim was reclaimed and its file survived. A separate cross-node VM test preserved memory and process state but failed CFS reattachment. Manager withheld delivery.
 
 ## 独立 AWV · Independent volumes
 
@@ -42,7 +51,7 @@ The controller kept the same SandboxSet UID. The verifier drained **idle** stock
 
 Each run used fresh ordinary PVC mounts for readback. This tests application files across a controlled handoff. Process restoration, native pause/resume and node failure were outside the experiment. Each timestamp precedes an append followed by flush and fsync. Comparisons rely on synchronized clocks. The samples establish overlap and readback, without latency or uninterrupted-service guarantees.
 
-## CFS 本机适配方案 · Local CFS adapter
+## 静态 NFS 对照实验 · Separate static NFS bind mount test
 
 同一个 `workspace-pool`、一个静态 NFS PV 和一份 RWX PVC。A、B 来自领取前记录的两个预热 Pod，分布在两个节点。两者各自写入名为 `concurrent` 的文件，写入窗口重叠，各 24 行。对方标记和输出不可见。通过父目录或符号链接访问对方标记均未成功。跨归属和四种非授权路径请求均返回 403，重复领取同一目录返回 409。
 
@@ -63,4 +72,4 @@ python3 dynamic-awv/audit.py "$AWV_RUN_STATE"
 CFS_STATE="$CFS_RUN_STATE/cfs" python3 cfs-subpath/audit.py
 ```
 
-[AWV SDK verifier](dynamic-awv/verify.py) · [CFS SDK verifier](cfs-subpath/verify.py) · [Earlier fault injection](dynamic-awv/validation.md)
+[AWV SDK verifier](dynamic-awv/verify.py) · [Direct CFS SDK verifier](cfs-node/verify.py) · [Static NFS verifier](cfs-subpath/verify.py) · [Earlier fault injection](dynamic-awv/validation.md)

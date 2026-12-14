@@ -1,4 +1,4 @@
-"""Exercise the CFS subdirectory adapter with an original E2B Python SDK."""
+"""Verify the direct Manager via the original Python SDK."""
 
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -34,7 +34,7 @@ def get(*args):
 def opts(agent):
     return {
         "api_key": os.environ["E2B_API_KEY"],
-        "api_url": "http://127.0.0.1:" + ("41981" if agent == "a" else "41982"),
+        "api_url": os.environ["E2B_API_URL"],
         "sandbox_url": os.environ["E2B_SANDBOX_URL"],
         "request_timeout": 105,
     }
@@ -135,18 +135,19 @@ sync""".replace("OTHER", other).replace("RUN", RUN_ID)
 def loop_writes(sandbox):
     writer = """import os, time
 with open('/workspace/RUN-b-progress', 'w') as out:
-    for _ in range(200):
+    for _ in range(800):
         out.write(str(time.time_ns()) + '\\n')
         out.flush()
         os.fsync(out.fileno())
-        time.sleep(0.2)
+        print(time.time_ns())
+        time.sleep(0.005)
 """
     return sandbox.commands.run("python -c " + shlex.quote(writer.replace("RUN", RUN_ID)), timeout=90)
 
 
 def run():
     event("sdk", run_id=RUN_ID, version=importlib.metadata.version("e2b"))
-    event("wrong_directory_denied", exception=denied(lambda: create("a", "b"))[0])
+    event("wrong_directory_denied", exception=denied(lambda: create("a", "unauthorized"))[0])
     for suffix in ["a/../agent-b", "a/link", "a//", "a/./"]:
         event(
             "path_denied", path=suffix, exception=denied(lambda: create("a", suffix))[0]
@@ -209,7 +210,9 @@ with open('/workspace/RUN-concurrent','w') as f:
         assert agents["a"].kill()
         end = time.time_ns()
         event("a_kill_finished", sandbox=agents["a"].sandbox_id)
-        ongoing.result()
+        completed = [int(t) for t in ongoing.result().stdout.splitlines()]
+        assert len(completed) == 800
+        (Path(os.environ["CFS_STATE"]) / "fsynced.json").write_text(json.dumps(completed))
         times = list(map(int, text(b, f"{RUN_ID}-b-progress").splitlines()))
         during = [ts for ts in times if start <= ts <= end]
         assert during and times[-1] > end, (start, end, times)
@@ -223,7 +226,7 @@ with open('/workspace/RUN-concurrent','w') as f:
             b_pod_identity=original_b,
             total=len(times),
         )
-        assert len(times) == 200
+        assert len(times) == 800
         (Path(os.environ["CFS_STATE"]) / "writes.json").write_text(json.dumps(times))
         assert b.kill()
         event("b_kill_finished", sandbox=b.sandbox_id)

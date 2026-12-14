@@ -1,0 +1,165 @@
+{
+  "date": "2026-12-14",
+  "platform": "AGC Singapore / Cube AMD64 / Tencent Cloud CFS NFSv4",
+  "sdk": "e2b==2.50.0",
+  "base": "openkruise/agents v0.6.0 with Cube-adapted control plane",
+  "stages": [
+    "direct Manager",
+    "dual replicas and leases"
+  ],
+  "replicas": 2,
+  "nodes": 2,
+  "manager_sha256": "4da33f24730be0e4875a9b041666236717b7b795abe9ed52ebf54fe3669e4cee",
+  "patches": {
+    "manager/manager.patch": "b20253613df8e7b3345fa47d8b28fb7ba37dcea00d3737f66e12924604b3fa35",
+    "ha/leases.patch": "8a302e65712305e42cd74bacdf1de81073920d50cdea30dc80b9a4146325340f"
+  },
+  "scope": "One E2B key plus distinct workspace proofs on the two experimental Manager endpoints. No independent tenant or generic failover guarantee.",
+  "first_run": [
+    {
+      "event": "directory_denied",
+      "subject": "a",
+      "status": 403,
+      "offset_s": 0.0
+    },
+    {
+      "event": "directory_denied",
+      "subject": "b",
+      "status": 403,
+      "offset_s": 0.114
+    },
+    {
+      "event": "one_winner",
+      "manager": 0,
+      "conflict": 409,
+      "offset_s": 0.487
+    },
+    {
+      "event": "cross_connect_denied",
+      "status": 403,
+      "offset_s": 0.984
+    },
+    {
+      "event": "cross_kill_denied",
+      "status": 403,
+      "offset_s": 1.136
+    },
+    {
+      "event": "released_by_peer",
+      "phase": "free",
+      "offset_s": 4.684
+    },
+    {
+      "event": "active_on_first",
+      "offset_s": 22.014
+    },
+    {
+      "event": "duplicate_during_failover",
+      "status": 409,
+      "offset_s": 29.433
+    },
+    {
+      "event": "peer_takeover",
+      "same_pod": true,
+      "same_container": true,
+      "readback": true,
+      "release": true,
+      "offset_s": 31.637
+    },
+    {
+      "event": "client_abandoned",
+      "ttl": 30,
+      "offset_s": 50.683
+    },
+    {
+      "event": "expired_reclaimed",
+      "new_pod": true,
+      "original_data": true,
+      "offset_s": 87.985
+    }
+  ],
+  "cookbook_replay": [
+    {
+      "event": "directory_denied",
+      "subject": "a",
+      "status": 403,
+      "offset_s": 0.0
+    },
+    {
+      "event": "directory_denied",
+      "subject": "b",
+      "status": 403,
+      "offset_s": 0.116
+    },
+    {
+      "event": "one_winner",
+      "manager": 0,
+      "conflict": 409,
+      "offset_s": 0.464
+    },
+    {
+      "event": "cross_connect_denied",
+      "status": 403,
+      "offset_s": 0.916
+    },
+    {
+      "event": "cross_kill_denied",
+      "status": 403,
+      "offset_s": 1.028
+    },
+    {
+      "event": "released_by_peer",
+      "phase": "free",
+      "offset_s": 4.094
+    },
+    {
+      "event": "active_on_first",
+      "offset_s": 5.888
+    },
+    {
+      "event": "duplicate_during_failover",
+      "status": 409,
+      "offset_s": 13.296
+    },
+    {
+      "event": "peer_takeover",
+      "same_pod": true,
+      "same_container": true,
+      "readback": true,
+      "release": true,
+      "offset_s": 15.447
+    },
+    {
+      "event": "client_abandoned",
+      "ttl": 30,
+      "offset_s": 35.067
+    },
+    {
+      "event": "expired_reclaimed",
+      "new_pod": true,
+      "original_data": true,
+      "offset_s": 70.089
+    }
+  ],
+  "replay_release_pairs": 4,
+  "vm_experiment": {
+    "separate_controller": true,
+    "shipped": false,
+    "pause": "Ready",
+    "different_node": true,
+    "restore": "Ready",
+    "same_pid": true,
+    "nonce_in_memory": true,
+    "counter": [
+      41,
+      42
+    ],
+    "temporary_file": true,
+    "guest_probe": "diagnostic via Kubernetes exec, not SDK",
+    "target_csi_publish": true,
+    "guest_mount": false,
+    "delayed_republish_visible": false,
+    "connect_http": 503,
+    "cleanup": "target volume unpublished; test sandbox removed"
+  }
+}

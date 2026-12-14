@@ -1,0 +1,268 @@
+--- a/pkg/servers/e2b/create.go
++++ b/pkg/servers/e2b/create.go
+@@ -27,4 +27,5 @@
+ 	"k8s.io/apimachinery/pkg/util/validation"
+ 	"k8s.io/klog/v2"
++	"sigs.k8s.io/controller-runtime/pkg/client"
+ 
+ 	agentsv1alpha1 "github.com/openkruise/agents/api/v1alpha1"
+@@ -99,4 +100,7 @@
+ 		return web.ApiResponse[*models.Sandbox]{}, apiErr
+ 	}
++	if direct() && (!admitted(r) || !allowed(request)) {
++		return web.ApiResponse[*models.Sandbox]{}, guard(403)
++	}
+ 	namespace := sc.getNamespaceOfUser(user)
+ 	log.Info("create sandbox request received", "request", request)
+@@ -135,4 +139,22 @@
+ 	var storageAuthKey, storageAuthValue string
+ 
++	folder := ""
++	keep := false
++	if direct() {
++		folder = request.Extensions.CSIMount.MountConfigs[0].SubPath
++		if _, busy := folders.LoadOrStore(folder, ""); busy {
++			return web.ApiResponse[*models.Sandbox]{}, guard(409)
++		}
++		defer func() {
++			if !keep {
++				folders.Delete(folder)
++			}
++		}()
++		var existing agentsv1alpha1.SandboxList
++		if err := sc.cache.GetAPIReader().List(ctx, &existing, client.InNamespace(sc.getNamespaceOfUser(user)), client.MatchingLabels{folderLabel: folder}); err != nil || len(existing.Items) != 0 {
++			return web.ApiResponse[*models.Sandbox]{}, guard(409)
++		}
++		request.Extensions.CSIMount.MountConfigs = nil
++	}
+ 	infraOpts := infra.ClaimSandboxOptions{
+ 		Namespace:    sc.getNamespaceOfUser(user),
+@@ -142,4 +164,12 @@
+ 		Modifier: func(sbx infra.Sandbox) error {
+ 			sc.basicSandboxCreateModifier(ctx, sbx, request)
++			if folder != "" {
++				labels := sbx.GetLabels()
++				if labels == nil {
++					labels = map[string]string{}
++				}
++				labels[folderLabel] = folder
++				sbx.SetLabels(labels)
++			}
+ 			sc.csiMountOptionsConfigRecord(ctx, sbx, request)
+ 			sc.injectStorageAuthAnnotation(sbx, storageAuthKey, storageAuthValue)
+@@ -213,4 +243,27 @@
+ 	}
+ 
++	if folder != "" {
++		t, e := sc.locate(ctx, sbx.GetNamespace(), sbx.GetName(), folder)
++		if e == nil {
++			e = t.call(ctx, "publish")
++		}
++		if e == nil {
++			e = t.call(ctx, "ready")
++		}
++		if e != nil {
++			log.Error(e, "CFS failed before delivery")
++			cleanup, cancel := context.WithTimeout(context.Background(), 90*time.Second)
++			defer cancel()
++			if t == nil || t.close(cleanup) == nil {
++				keep = !sc.cleanUpSandboxAfterFailure(cleanup, sbx, user, log)
++			} else {
++				keep = true
++				log.Error(e, "quarantined CFS claim")
++			}
++			return web.ApiResponse[*models.Sandbox]{}, guard(503)
++		}
++		folders.Store(folder, sbx.GetName())
++		keep = true
++	}
+ 	return web.ApiResponse[*models.Sandbox]{
+ 		Code: http.StatusCreated,
+--- a/pkg/servers/e2b/services.go
++++ b/pkg/servers/e2b/services.go
+@@ -107,4 +107,23 @@
+ 	}
+ 
++	folder := ""
++	if direct() {
++		folder = sbx.GetLabels()[folderLabel]
++		if !admitted(r) || folder == "" {
++			return web.ApiResponse[struct{}]{}, guard(403)
++		}
++		if !folders.CompareAndSwap(folder, sbx.GetName(), "releasing") {
++			return web.ApiResponse[struct{}]{}, guard(409)
++		}
++		defer folders.CompareAndSwap(folder, "releasing", sbx.GetName())
++		t, e := sc.locate(r.Context(), sbx.GetNamespace(), sbx.GetName(), folder)
++		if e == nil {
++			e = t.close(r.Context())
++		}
++		if e != nil {
++			log.Error(e, "CFS detach failed, retaining sandbox")
++			return web.ApiResponse[struct{}]{}, guard(503)
++		}
++	}
+ 	quotaSpec := user.QuotaSpec
+ 	if quotaSpec != nil {
+@@ -122,4 +141,7 @@
+ 	}
+ 
++	if folder != "" {
++		folders.Delete(folder)
++	}
+ 	log.Info("sandbox deleted", "id", id)
+ 	return web.ApiResponse[struct{}]{
+--- /dev/null
++++ b/pkg/servers/e2b/agc_cfs.go
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: Apache-2.0
++// Dedicated single-replica validation Manager. Only for trusted test jobs.
++package e2b
++
++import (
++	"bytes"
++	"context"
++	"crypto/hmac"
++	"crypto/rand"
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"fmt"
++	"net"
++	"net/http"
++	"os"
++	"strings"
++	"sync"
++	"time"
++
++	core "k8s.io/api/core/v1"
++	"k8s.io/klog/v2"
++	"sigs.k8s.io/controller-runtime/pkg/client"
++
++	"github.com/openkruise/agents/pkg/servers/e2b/models"
++	"github.com/openkruise/agents/pkg/servers/web"
++)
++
++const folderLabel = "cookbook.agc.io/cfs-folder"
++
++var folders sync.Map
++var rpc = &http.Client{Timeout: 65 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
++
++func direct() bool { return os.Getenv("AGC_CFS_KEY_SHA256") != "" }
++func admitted(r *http.Request) bool {
++	key := r.Header.Get(models.HeaderApiKey)
++	return key != "" && hmac.Equal([]byte(fmt.Sprintf("%x", sha256.Sum256([]byte(key)))), []byte(os.Getenv("AGC_CFS_KEY_SHA256")))
++}
++func allowed(q models.NewSandboxRequest) bool {
++	x := q.Extensions
++	if q.TemplateID != "workspace-pool" || x.CreateOnNoStock || x.SkipInitRuntime || x.NeverTimeout || q.AutoPause || x.InplaceUpdate.Image != "" || x.InplaceUpdate.Resources != nil || len(x.Labels) > 0 || len(q.VolumeMounts) > 0 || len(x.CSIMount.MountConfigs) != 1 {
++		return false
++	}
++	m := x.CSIMount.MountConfigs[0]
++	return m.PvName == "pv-cfs-workspace" && (m.SubPath == "agent-a" || m.SubPath == "agent-b") && m.MountPath == "/workspace" && !m.ReadOnly && len(m.Attributes) == 0 && m.MountID == ""
++}
++func guard(code int) *web.ApiError {
++	return &web.ApiError{Code: code, Message: fmt.Sprintf("CFS %d: workspace request rejected", code)}
++}
++
++type transfer struct {
++	pod, node            core.Pod
++	handle, host, folder string
++}
++
++func (sc *Controller) locate(ctx context.Context, ns, name, folder string) (*transfer, error) {
++	r := sc.cache.GetAPIReader()
++	var pv core.PersistentVolume
++	var pvc core.PersistentVolumeClaim
++	if err := r.Get(ctx, client.ObjectKey{Name: "pv-cfs-workspace"}, &pv); err != nil {
++		return nil, err
++	}
++	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: "cfs-shared"}, &pvc); err != nil {
++		return nil, err
++	}
++	c := pv.Spec.CSI
++	if c == nil || c.Driver != "com.tencent.cloud.csi.cfs" || c.VolumeAttributes["path"] != "/" || c.VolumeAttributes["vers"] != "4" || pv.Spec.ClaimRef == nil || pv.Spec.ClaimRef.UID != pvc.UID || pvc.Spec.VolumeName != pv.Name || pvc.Status.Phase != core.ClaimBound {
++		return nil, fmt.Errorf("unexpected CFS binding")
++	}
++	t := &transfer{folder: folder, handle: c.VolumeHandle, host: c.VolumeAttributes["host"]}
++	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &t.pod); err != nil {
++		return nil, err
++	}
++	p := t.pod
++	slot := false
++	for _, v := range p.Spec.Volumes {
++		if v.Name == "cfs-host" && v.EmptyDir != nil {
++			slot = true
++		}
++	}
++	if !slot || !strings.HasPrefix(name, "workspace-pool-") || p.Labels["placement"] != "cfs-workload" || p.Spec.RuntimeClassName == nil || *p.Spec.RuntimeClassName != "cube" || p.DeletionTimestamp != nil || p.Status.PodIP == "" || (folder != "agent-a" && folder != "agent-b") {
++		return nil, fmt.Errorf("unexpected Cube")
++	}
++	var pods core.PodList
++	if err := r.List(ctx, &pods, client.InNamespace(ns), client.MatchingLabels{"app": "cfs-direct-node"}); err != nil {
++		return nil, err
++	}
++	for _, n := range pods.Items {
++		if n.Spec.NodeName != p.Spec.NodeName || n.DeletionTimestamp != nil || n.Status.PodIP == "" {
++			continue
++		}
++		for _, cond := range n.Status.Conditions {
++			if cond.Type == core.PodReady && cond.Status == core.ConditionTrue {
++				if t.node.Name != "" {
++					return nil, fmt.Errorf("ambiguous client")
++				}
++				t.node = n
++			}
++		}
++	}
++	if t.node.Name == "" {
++		return nil, fmt.Errorf("node client unavailable")
++	}
++	return t, nil
++}
++func (t *transfer) call(ctx context.Context, action string) error {
++	target, role := t.node, "node"
++	if action == "ready" || action == "detach" {
++		target, role = t.pod, "guest"
++	}
++	key, e := os.ReadFile("/run/" + role + "/key")
++	if e != nil {
++		return e
++	}
++	nonce := make([]byte, 16)
++	if _, e = rand.Read(nonce); e != nil {
++		return e
++	}
++	body, e := json.Marshal(map[string]any{"nonce": hex.EncodeToString(nonce), "at": time.Now().Unix(), "action": action, "folder": t.folder, "target": target.UID,
++		"volume": map[string]any{"Handle": t.handle, "Attributes": map[string]string{"host": t.host, "path": "/" + t.folder}, "PodUID": t.pod.UID, "PodName": t.pod.Name}})
++	if e != nil {
++		return e
++	}
++	req, e := http.NewRequestWithContext(ctx, "POST", "http://"+net.JoinHostPort(target.Status.PodIP, "19473")+"/v1", bytes.NewReader(body))
++	if e != nil {
++		return e
++	}
++	mac := hmac.New(sha256.New, key)
++	mac.Write(body)
++	req.Header.Set("X-MAC", hex.EncodeToString(mac.Sum(nil)))
++	klog.Infof("CFS begin %s %s %s %s %d", action, t.pod.UID, t.node.Name, t.folder, time.Now().UnixNano())
++	res, e := rpc.Do(req)
++	if e != nil {
++		return e
++	}
++	defer res.Body.Close()
++	mac.Reset()
++	mac.Write([]byte("ok:"))
++	mac.Write(body)
++	if res.StatusCode != 200 || !hmac.Equal([]byte(res.Header.Get("X-MAC")), []byte(hex.EncodeToString(mac.Sum(nil)))) {
++		return fmt.Errorf("worker %s status %d", action, res.StatusCode)
++	}
++	klog.Infof("CFS done %s %s %s %s %d", action, t.pod.UID, t.node.Name, t.folder, time.Now().UnixNano())
++	return nil
++}
++func (t *transfer) close(ctx context.Context) error {
++	if e := t.call(ctx, "detach"); e != nil {
++		return e
++	}
++	return t.call(ctx, "unpublish")
++}

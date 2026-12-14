@@ -1,90 +1,114 @@
 {
   "date": "2026-12-14",
-  "platform": "AGC / Cube / amd64",
-  "e2b_python": "2.50.0",
-  "openkruise": "v0.6.0 Cube-adapted control plane",
-  "add_on": "CFS 1.1.15",
-  "node_driver": "com.tencent.cloud.csi.cfs v2.0.16",
-  "registered_nodes": 6,
-  "storage": "Tencent Cloud CFS Standard NFSv4, one existing RWX CSI PV/PVC",
-  "scope": "Two trusted loopback clients using one existing key, no tenant security claim",
-  "permissions": {
-    "root_squash_control": {
-      "pvc_uid_0": "denied",
-      "pvc_uid_1000": "read",
-      "cube_uid_0": "denied",
-      "cube_uid_1000": "denied",
-      "failed_claim_withheld": true
-    },
-    "successful_pair": "Two existing no_root_squash lab nodes, unchanged permission group"
-  },
-  "first_pass": {
-    "agents": {
-      "a": {
-        "same_warm_pod_and_container": true,
-        "restarts": 0,
-        "uid_fingerprint": "324be72f052d",
-        "directory": "agent-a",
-        "records": 24,
-        "readback_sha256": "384b36c20edcb077d6a755dc98ffd96e3e1903311ecf760a7bd5857cee723c5c"
-      },
-      "b": {
-        "same_warm_pod_and_container": true,
-        "restarts": 0,
-        "uid_fingerprint": "46d31aab0098",
-        "directory": "agent-b",
-        "records": 24,
-        "readback_sha256": "bcb7db50ab958a0819f630491379f36d02db00e568c4583f85e50687b08c4ddf"
+  "platform": "AGC Singapore, two AMD64 Cube nodes, managed CFS CSI",
+  "sdk": "e2b==2.50.0",
+  "upstream": "openkruise/agents@a1e0811323b71fd9a54efe26b0f4baf19106c84e",
+  "patch_sha256": "b20253613df8e7b3345fa47d8b28fb7ba37dcea00d3737f66e12924604b3fa35",
+  "direct": true,
+  "local_adapter": false,
+  "manager_replicas": 1,
+  "auth": "one existing lab key allowed to select both folders",
+  "storage": "Tencent Cloud CFS Standard NFSv4, 1 RWX PV/PVC, /agent-a and /agent-b",
+  "scope": "Trusted jobs and explicit kill only. No TTL, HA, tenant authorization or pause/resume validation.",
+  "runs": [
+    {
+      "mode": "fixed clients",
+      "matched_warm_uid_container_node_restart": true,
+      "concurrent_fsync_each": 24,
+      "negative_checks": [
+        "unknown directory",
+        "four path variants",
+        "duplicate live claim",
+        "sibling path and symlink"
+      ],
+      "b_samples": 200,
+      "sample_point": "before write",
+      "during_sdk_kill": 1,
+      "during_guest_detach_to_node_ack": 0,
+      "during_node_rpc": 0,
+      "after_node_ack": 197,
+      "independent_pvc_readback": true,
+      "sha256_concurrent": {
+        "a": "9ad4c5848214ea6bd87bd620c92545652a9ced49cabd82dd939c9f2e664c70c9",
+        "b": "5ad5591d069e27ef6cf0051dd5c24fc518583636589f65a3cd6966c3047cc00b"
       }
     },
-    "distinct_nodes": true,
-    "wrong_directory_or_path_rejected_403": 5,
-    "duplicate_rejected_409": true,
-    "release_order": [
-      "guest_unmount",
-      "node_unpublish",
-      "manager_release"
-    ],
-    "b_fsync_total": 200,
-    "b_samples_during_a_kill": 47,
-    "b_samples_during_a_node_client_call": 13,
-    "b_samples_after_a_kill": 152,
-    "independent_read_only_pvc_verified": true,
-    "active_leases_after_release": 0
-  },
-  "cookbook_replay": {
-    "agents": {
-      "a": {
-        "same_warm_pod_and_container": true,
-        "restarts": 0,
-        "uid_fingerprint": "29ce259c486a",
-        "directory": "agent-a",
-        "records": 24,
-        "readback_sha256": "8c5f2f5f0f3249d6d81d20e35d3cf7cbc6c4a2771895ea76a3e5242d1679683e"
-      },
-      "b": {
-        "same_warm_pod_and_container": true,
-        "restarts": 0,
-        "uid_fingerprint": "676084b0d146",
-        "directory": "agent-b",
-        "records": 24,
-        "readback_sha256": "ea282c863b670dd5d56c8c70b821f75e3ff8b1f426f60007bd502905157c682e"
+    {
+      "mode": "DaemonSet",
+      "matched_warm_uid_container_node_restart": true,
+      "concurrent_fsync_each": 24,
+      "negative_checks": [
+        "unknown directory",
+        "four path variants",
+        "duplicate live claim",
+        "sibling path and symlink"
+      ],
+      "b_samples": 800,
+      "sample_point": "before write",
+      "during_sdk_kill": 29,
+      "during_guest_detach_to_node_ack": 11,
+      "during_node_rpc": 5,
+      "after_node_ack": 754,
+      "independent_pvc_readback": true,
+      "sha256_concurrent": {
+        "a": "a452113cf22f4a4542bfe554418904f6b290bf13d4d748a203808f81f8318819",
+        "b": "e847ac0b5cb97dbaa219da93a2cac5c90e8588f44fb72d056b3369653cd81415"
       }
     },
-    "distinct_nodes": true,
-    "wrong_directory_or_path_rejected_403": 5,
-    "duplicate_rejected_409": true,
-    "release_order": [
-      "guest_unmount",
-      "node_unpublish",
-      "manager_release"
-    ],
-    "b_fsync_total": 200,
-    "b_samples_during_a_kill": 44,
-    "b_samples_during_a_node_client_call": 11,
-    "b_samples_after_a_kill": 155,
-    "independent_read_only_pvc_verified": true,
-    "active_leases_after_release": 0
+    {
+      "mode": "DaemonSet cookbook replay",
+      "matched_warm_uid_container_node_restart": true,
+      "concurrent_fsync_each": 24,
+      "negative_checks": [
+        "unknown directory",
+        "four path variants",
+        "duplicate live claim",
+        "sibling path and symlink"
+      ],
+      "b_samples": 800,
+      "sample_point": "after fsync returns",
+      "during_sdk_kill": 37,
+      "during_guest_detach_to_node_ack": 15,
+      "during_node_rpc": 10,
+      "after_node_ack": 730,
+      "independent_pvc_readback": true,
+      "sha256_concurrent": {
+        "a": "a40cb78efb23b2aab35d432d71f05813238dae66a578752fed8abb7c2b6abc95",
+        "b": "721084ff7a93f200ca6629123bf73151c3981cda64fe77ff92f1dfbacc9cac7e"
+      },
+      "relative_to_a_detach_us": {
+        "begin_detach": 0,
+        "done_detach": 37765,
+        "begin_unpublish": 38001,
+        "done_unpublish": 103533
+      },
+      "b_fsync_in_window_us": [
+        5195,
+        13223,
+        21167,
+        27728,
+        34369,
+        41185,
+        47820,
+        54544,
+        61005,
+        67516,
+        74292,
+        80759,
+        87332,
+        94211,
+        100645
+      ]
+    }
+  ],
+  "busy_mount": {
+    "runs": 2,
+    "first_kill": 503,
+    "original_guest_readable": true,
+    "retry_after_exit": "success"
   },
-  "replenished_ready_replicas": 2
+  "cleanup": {
+    "matched_publish_guest_detach_unpublish": 12,
+    "including_failed_guest_checks": 4
+  }
 }

@@ -2,13 +2,13 @@
 
 [简体中文](README_zh.md) · [Recommended · node-level CFS CSI](cfs-node/README.md) · [Dynamic AWV](dynamic-awv/README.md) · [Static NFS](cfs-subpath/README.md) · [Validation](validation.md)
 
-**Start with the [recommended node-level CFS CSI guide](cfs-node/README.md).** Two Agents use the original E2B SDK to claim warm Cubes from one SandboxSet. The backend supplies a `subPath` per Agent and each Cube sees its own Tencent Cloud CFS directory at `/workspace`. Install the managed add-on once per cluster. No driver runs inside the Cubes.
+**Start with the [recommended node-level CFS CSI guide](cfs-node/README.md).** Two Agents use the original E2B SDK to claim warm Cubes from one SandboxSet. The backend supplies a `subPath` per Agent and each Cube sees its own Tencent Cloud CFS directory at `/workspace`. Install the managed add-on once per cluster. No driver runs inside the Cubes. **Clients call a patched Manager directly. No local adapter is required.**
 
 ## Demo video
 
 https://github.com/user-attachments/assets/009d0e5c-7a4a-412e-abe7-b0395163bb8d
 
-[Download MP4 (03:18)](media/openkruise-agents-on-agc-demo.mp4) · Xiaoyi Mandarin narration and Chinese captions. The video replays the second cluster run. [Six-step guide](cfs-node/README.md)
+[Download MP4 (03:18)](media/openkruise-agents-on-agc-demo.mp4) · Xiaoyi Mandarin narration and Chinese captions. Historical recording of the local adapter. Use the guide for the current direct flow. [Six-step guide](cfs-node/README.md)
 
 - **01:08**　Pass a per-Agent `subPath` when claiming a warm Cube with the original E2B SDK.
 - **02:17**　B keeps writing during A’s release. The timeline highlights 11 records during the node unpublish client call.
@@ -20,25 +20,25 @@ https://github.com/user-attachments/assets/009d0e5c-7a4a-412e-abe7-b0395163bb8d
 
 | Requirement | Claim input | Operator setup |
 | --- | --- | --- |
-| [Node-level CFS CSI · recommended](cfs-node/README.md) | `workspace-pool`, PV and `subPath` via a local adapter | Install the managed AGC CFS add-on and share one filesystem across two nodes |
+| [Node-level CFS CSI · recommended](cfs-node/README.md) | `workspace-pool`, PV and `subPath` directly to a patched Manager | Install the managed AGC CFS add-on and share one filesystem across two nodes |
 | [Separate volumes](dynamic-awv/README.md) | Template and assigned PVC name | One AWV per Agent. One writer per volume, sequential node handoff |
 | [Static NFS and bind mounts](cfs-subpath/README.md) | Template and authorized subdirectory | One CFS filesystem, one RWX PVC and a directory per Agent |
 | [Mount on creation](static-awv/README.md) | Template with a fixed PVC | One dedicated template per workspace, created on demand without a dynamic mount adapter |
 
 The [single AWV directory experiment](experiments/awv-subpath/README.md) only demonstrated same-node distribution. Choose CFS for concurrent access to a shared filesystem across nodes.
 
-> **Scope**　The node-level CFS CSI example uses a local adapter for claims, mounts and release. The SDK is unmodified. Use a dedicated trusted test cluster. Node clients can call the CSI socket. Tenant isolation, adapter HA, expiry and node failure recovery remain untested.
+> **Scope**　Unmodified E2B Python 2.50.0 with a Cube-compatible control plane, a [patched Manager](cfs-node/manager/manager.patch) and a two-node client DaemonSet. The main lab uses one replica. See the [dual-replica authorization and expiry lab](cfs-node/ha/README.md). The stock v0.6.0 chart does not include this patch.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    SDK["Backend · E2B SDK"] -->|"Template, PV, subPath"| API["Local lifecycle adapter"]
-    API -->|"Warm claims only"| M["OpenKruise Manager"]
+    SDK["Backend · E2B SDK"] -->|"Template, PV, subPath"| M["Patched OpenKruise Manager"]
+    M -->|"Check marker and detach"| H["Guest mount helper"]
     M --> Pool["workspace-pool · one SandboxSet"]
     Pool --> A["Cube A · /workspace"]
     Pool --> B["Cube B · /workspace"]
-    API -->|"Match Pod UID and node"| Client["One CSI client per node"]
+    M -->|"Match Pod UID and node"| Client["One CSI client per node"]
     Client -->|"Publish and unpublish"| CSI["Managed AGC CFS node plugin"]
     CSI -->|"Mount /agent-a"| A
     CSI -->|"Mount /agent-b"| B
@@ -47,13 +47,13 @@ flowchart LR
     G --> B
 ```
 
-The adapter validates the directory assignment, claims a warm Cube through Manager and asks the plugin on its node to mount the directory. It returns the sandbox only after verifying the guest mount and the existing marker. After writers stop, the adapter unmounts inside the Cube, calls `NodeUnpublishVolume` and releases the sandbox through Manager.
+Manager claims warm stock only. It identifies the node client by placement and the mount target by Pod UID. Delivery waits for guest mount propagation and the expected marker. After writers stop, `kill()` triggers guest detach, node `NodeUnpublishVolume` and finally sandbox deletion.
 
 ## Application developers
 
 ### Recommended flow · Select a CFS directory at claim time
 
-Follow the [six-step guide](cfs-node/README.md) to run `bash run.sh`. The excerpt below illustrates A’s request in [verify.py](cfs-node/verify.py) while the adapter is running. B uses port `41982` and `agent-b`. The two loopback ports share an existing test key to simulate assignments. A trusted backend must look up the directory for the authenticated Agent.
+Follow the [six-step guide](cfs-node/README.md). Both clients share the same Manager, Gateway and test key. For B, change only `agent-a` to `agent-b` in [A’s request](cfs-node/verify.py). The application backend must enforce workspace ownership.
 
 ```python
 import json, os
@@ -62,7 +62,7 @@ from e2b import Sandbox
 s = Sandbox.create(
     "workspace-pool", timeout=600, request_timeout=105,
     api_key=os.environ["E2B_API_KEY"],
-    api_url="http://127.0.0.1:41981", sandbox_url="http://127.0.0.1:41988",
+    api_url=os.environ["E2B_API_URL"], sandbox_url=os.environ["E2B_SANDBOX_URL"],
     metadata={
         "e2b.agents.kruise.io/create-on-no-stock": "false",
         "e2b.agents.kruise.io/csi-volume-config": json.dumps([{
@@ -130,7 +130,7 @@ sandbox = Sandbox.create(
 
 1. In the AGC console select **集群组件 → 存储 → CFS → 完成** and verify registration on the target nodes.
 2. Prepare Tencent Cloud CFS and one RWX PV/PVC pair. Run `bash preflight.sh` to verify read access for UID 0 and UID 1000 on each node.
-3. On a dedicated Cube-compatible control plane, follow the [full guide](cfs-node/README.md) to deploy node clients, warm the pool and test claims, release and independent readback through the local adapter. No `csi` injection template is required.
+3. Follow the [guide](cfs-node/README.md) to deploy a separate Manager, client DaemonSet and pool. Provide the Manager URL, Gateway URL, key, template and authorized folder to the application. No `csi` injection template is needed.
 
 ### Separate volumes · AWV deployment and connection details
 
@@ -162,7 +162,7 @@ make example-run EXAMPLE=openkruise-agents-on-agc
 
 Use the administrator key with the internal Manager’s `POST /api-keys`. Set `teamName` to the existing tenant namespace. The [key script](dynamic-awv/create_validation_keys.py) maps each key digest to an authorized PVC or directory. Keep the administrator key private and restrict direct Manager access to prevent bypassing authorization. Local credentials and evidence under the example’s `.local/$NAMESPACE/` must stay out of version control.
 
-The external domains are examples. Provision DNS, TLS, routes and access control separately, preserve the SDK routing and authentication headers and verify from the business network. The CFS adapter listens only on loopback and exits with the lab. [Upstream two-URL setup](https://openkruise.io/kruiseagents/user-manuals/e2b-client#3-external-access-using-e2b-url-parameters)
+The external domains are examples. Provision DNS, TLS, routes and access control separately, preserve the SDK routing and authentication headers and verify from the business network. Keep the direct CFS Manager Service internal. [Upstream two-URL setup](https://openkruise.io/kruiseagents/user-manuals/e2b-client#3-external-access-using-e2b-url-parameters)
 
 The lab pre-registers two Agents and seeds fresh test disks to simulate existing workspaces. For more Agents, replace the fixed disk names, directory allowlist and RBAC grants with trusted tenant and workspace registration. Validate every assignment server-side. Size templates by runtime, warm replicas by concurrency and independent volumes by the number of Agents requiring persistence.
 
@@ -179,7 +179,7 @@ The lab pre-registers two Agents and seeds fresh test disks to simulate existing
 
 ## Run and verify
 
-**Node-level CFS CSI**　[Both runs](cfs-node/validation.json) reused the warm Pods and containers. A and B each wrote 24 records concurrently. B recorded 47 and 44 writes respectively during A’s `kill()` calls. An independent read-only PVC verified all records after release.
+**Node-level CFS CSI**　The [direct replay](cfs-node/validation.json) reused both warm Cubes on different nodes. Each wrote 24 concurrent records. B completed 15 fsyncs between the start of guest detach and node acknowledgment for A. A separate read-only PVC mount verified all 800 progress records.
 
 **Dynamic AWV**　The original SDK run kept the same SandboxSet UID, PVC UID, PV UID and volume handle. A changed nodes and Pods, then advanced from 41 to 42. B recorded **54 writes** during the handoff. All 59 lines matched on remount. This was a controlled change to idle placement. See [evidence and time windows](validation.md).
 

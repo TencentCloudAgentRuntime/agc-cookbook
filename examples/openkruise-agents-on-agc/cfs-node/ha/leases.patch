@@ -1,0 +1,370 @@
+--- a/pkg/servers/e2b/core.go
++++ b/pkg/servers/e2b/core.go
+@@ -250,4 +250,8 @@
+ 		return fmt.Errorf("sandbox manager failed to start: %w", err)
+ 	}
++	if direct() {
++		sc.server.Handler = http.HandlerFunc(sc.cfsAPI)
++		go sc.sweepCFS(ctx)
++	}
+ 	if err := sc.startHTTPServer(); err != nil {
+ 		return err
+--- a/pkg/servers/e2b/agc_cfs.go
++++ b/pkg/servers/e2b/agc_cfs.go
+@@ -1,4 +1,4 @@
+ // SPDX-License-Identifier: Apache-2.0
+-// Dedicated single-replica validation Manager. Only for trusted test jobs.
++// Dedicated dual-replica validation Manager. Only for trusted test jobs.
+ package e2b
+
+@@ -16,5 +16,5 @@
+ 	"os"
+ 	"strings"
+-	"sync"
++
+ 	"time"
+
+@@ -29,5 +29,4 @@
+ const folderLabel = "cookbook.agc.io/cfs-folder"
+
+-var folders sync.Map
+ var rpc = &http.Client{Timeout: 65 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+--- a/pkg/servers/e2b/create.go
++++ b/pkg/servers/e2b/create.go
+@@ -22,4 +22,5 @@
+ 	"fmt"
+ 	"net/http"
++	"os"
+ 	"strings"
+ 	"time"
+@@ -100,5 +101,5 @@
+ 		return web.ApiResponse[*models.Sandbox]{}, apiErr
+ 	}
+-	if direct() && (!admitted(r) || !allowed(request)) {
++	if direct() && (!admitted(r) || !allowed(request) || request.Extensions.CSIMount.MountConfigs[0].SubPath != ctx.Value(folderKey{}) || request.Timeout > 900 || sc.getNamespaceOfUser(user) != os.Getenv("AGC_CFS_NS")) {
+ 		return web.ApiResponse[*models.Sandbox]{}, guard(403)
+ 	}
+@@ -141,14 +142,19 @@
+ 	folder := ""
+ 	keep := false
++	var lease *reservation
++	ttl := request.Timeout
+ 	if direct() {
+ 		folder = request.Extensions.CSIMount.MountConfigs[0].SubPath
+-		if _, busy := folders.LoadOrStore(folder, ""); busy {
++		var err error
++		lease, err = sc.reserve(ctx, folder, "free", nil)
++		if err != nil {
+ 			return web.ApiResponse[*models.Sandbox]{}, guard(409)
+ 		}
+ 		defer func() {
+ 			if !keep {
+-				folders.Delete(folder)
++				_ = lease.save("free")
+ 			}
+ 		}()
++		request.Timeout = 3600
+ 		var existing agentsv1alpha1.SandboxList
+ 		if err := sc.cache.GetAPIReader().List(ctx, &existing, client.InNamespace(sc.getNamespaceOfUser(user)), client.MatchingLabels{folderLabel: folder}); err != nil || len(existing.Items) != 0 {
+@@ -263,5 +269,13 @@
+ 			return web.ApiResponse[*models.Sandbox]{}, guard(503)
+ 		}
+-		folders.Store(folder, sbx.GetName())
++		if e = lease.activate(sbx, t, user.ID.String(), ttl); e != nil {
++			keep = true
++			cleanup, cancel := context.WithTimeout(context.Background(), 90*time.Second)
++			defer cancel()
++			if t.close(cleanup) == nil {
++				sc.cleanUpSandboxAfterFailure(cleanup, sbx, user, log)
++			}
++			return web.ApiResponse[*models.Sandbox]{}, guard(503)
++		}
+ 		keep = true
+ 	}
+--- a/pkg/servers/e2b/services.go
++++ b/pkg/servers/e2b/services.go
+@@ -108,4 +108,5 @@
+
+ 	folder := ""
++	var lease *reservation
+ 	if direct() {
+ 		folder = sbx.GetLabels()[folderLabel]
+@@ -113,13 +114,12 @@
+ 			return web.ApiResponse[struct{}]{}, guard(403)
+ 		}
+-		if !folders.CompareAndSwap(folder, sbx.GetName(), "releasing") {
++		var e error
++		lease, e = sc.reserve(r.Context(), folder, "active", sbx)
++		if e != nil {
+ 			return web.ApiResponse[struct{}]{}, guard(409)
+ 		}
+-		defer folders.CompareAndSwap(folder, "releasing", sbx.GetName())
+-		t, e := sc.locate(r.Context(), sbx.GetNamespace(), sbx.GetName(), folder)
+-		if e == nil {
+-			e = t.close(r.Context())
+-		}
++		e = lease.detach(r.Context(), sbx)
+ 		if e != nil {
++			_ = lease.save("active")
+ 			log.Error(e, "CFS detach failed, retaining sandbox")
+ 			return web.ApiResponse[struct{}]{}, guard(503)
+@@ -142,5 +142,7 @@
+
+ 	if folder != "" {
+-		folders.Delete(folder)
++		if lease.save("free") != nil {
++			return web.ApiResponse[struct{}]{}, guard(503)
++		}
+ 	}
+ 	log.Info("sandbox deleted", "id", id)
+--- a/pkg/servers/e2b/pause_resume.go
++++ b/pkg/servers/e2b/pause_resume.go
+@@ -61,4 +61,16 @@
+ 	}
+ 	now := time.Now()
++	var lease *reservation
++	if direct() {
++		var e error
++		lease, e = sc.reserve(ctx, sbx.GetLabels()[folderLabel], "active", sbx)
++		if e != nil {
++			return web.ApiResponse[struct{}]{}, guard(409)
++		}
++		if e = lease.detach(ctx, sbx); e != nil {
++			_ = lease.save("active")
++			return web.ApiResponse[struct{}]{}, guard(503)
++		}
++	}
+ 	pauseOpts := buildPauseOptions(ctx, sbx, now, headerRetention, reservePausedFor)
+ 	if err := sc.manager.PauseSandbox(ctx, sbx, pauseOpts); err != nil {
+@@ -67,4 +79,7 @@
+ 			Message: fmt.Sprintf("Failed to pause sandbox: %v", err),
+ 		}, sbx)
++	}
++	if direct() && lease.save("paused") != nil {
++		return web.ApiResponse[struct{}]{}, guard(503)
+ 	}
+ 	log.Info("sandbox paused", "timeout", sbx.GetTimeout())
+@@ -300,4 +315,17 @@
+ 	// placeholder timeout for timed sandboxes.
+ 	statusCode := http.StatusOK
++	var lease *reservation
++	if direct() {
++		phase := "active"
++		if paused {
++			phase = "paused"
++		}
++		var e error
++		lease, e = sc.reserve(ctx, sbx.GetLabels()[folderLabel], phase, sbx)
++		if e != nil {
++			return web.ApiResponse[*models.Sandbox]{}, guard(409)
++		}
++		effectiveTimeout = 3600
++	}
+ 	if paused {
+ 		log.Info("sandbox is paused, will resume it", "reason", pauseResumeReason)
+@@ -326,4 +354,29 @@
+ 		return web.ApiResponse[*models.Sandbox]{}, withSandboxResourceContext(err, sbx)
+ 	}
++	if direct() {
++		f := sbx.GetLabels()[folderLabel]
++		t, e := sc.locate(ctx, sbx.GetNamespace(), sbx.GetName(), f)
++		if e != nil || t.handle != lease.Annotations["volume"] {
++			return web.ApiResponse[*models.Sandbox]{}, guard(503)
++		}
++		if paused {
++			if string(t.pod.UID) == lease.Annotations["pod"] || t.pod.Spec.NodeName == lease.Annotations["node"] {
++				return web.ApiResponse[*models.Sandbox]{}, guard(503)
++			}
++			e = t.call(ctx, "publish")
++		} else if string(t.pod.UID) != lease.Annotations["pod"] {
++			return web.ApiResponse[*models.Sandbox]{}, guard(503)
++		}
++		if e != nil || t.call(ctx, "ready") != nil {
++			return web.ApiResponse[*models.Sandbox]{}, guard(503)
++		}
++		ttl := request.TimeoutSeconds
++		if ttl <= 0 || ttl > 900 {
++			ttl = 600
++		}
++		if lease.activate(sbx, t, user.ID.String(), ttl) != nil {
++			return web.ApiResponse[*models.Sandbox]{}, guard(503)
++		}
++	}
+ 	log.Info("sandbox timeout updated")
+ 	body := sc.convertToE2BSandbox(sbx, utils.GetAccessToken(sbx), domain)
+--- /dev/null
++++ b/pkg/servers/e2b/cfs_lease.go
+@@ -0,0 +1,172 @@
++// SPDX-License-Identifier: Apache-2.0
++package e2b
++
++import (
++	"context"
++	"crypto/hmac"
++	"crypto/sha256"
++	"fmt"
++	"net/http"
++	"os"
++	"strconv"
++	"strings"
++	"time"
++
++	sandboxmanager "github.com/openkruise/agents/pkg/sandbox-manager"
++	"github.com/openkruise/agents/pkg/sandbox-manager/infra"
++	coordination "k8s.io/api/coordination/v1"
++	"k8s.io/klog/v2"
++	"sigs.k8s.io/controller-runtime/pkg/client"
++)
++
++// A separate folder capability supplements the existing upstream test key.
++// Only the lab lifecycle endpoints are exposed on this dedicated Manager.
++type folderKey struct{}
++
++func (sc *Controller) cfsAPI(w http.ResponseWriter, r *http.Request) {
++	if r.URL.Path == "/health" || r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
++		sc.mux.ServeHTTP(w, r)
++		return
++	}
++	proof := r.Header.Get("X-Workspace-Proof")
++	r.Header.Del("X-Workspace-Proof")
++	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(proof)))
++	folder := ""
++	for _, x := range []string{"A", "B"} {
++		if proof != "" && hmac.Equal([]byte(digest), []byte(os.Getenv("AGC_FOLDER_"+x))) {
++			folder = "agent-" + strings.ToLower(x)
++		}
++	}
++	deny := func() { http.Error(w, "CFS 403: workspace denied", 403) }
++	if !admitted(r) || folder == "" {
++		deny()
++		return
++	}
++	if r.URL.Path != "/sandboxes" || r.Method != "POST" {
++		l, e := sc.readLease(r.Context(), folder)
++		if e != nil || l.Annotations["sid"] == "" {
++			deny()
++			return
++		}
++		root := "/sandboxes/" + l.Annotations["sid"]
++		if !(r.URL.Path == root && (r.Method == "GET" || r.Method == "DELETE") ||
++			(r.URL.Path == root+"/connect" || r.URL.Path == root+"/pause" && os.Getenv("AGC_CFS_VM") == "1") && r.Method == "POST") {
++			deny()
++			return
++		}
++	}
++	sc.mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), folderKey{}, folder)))
++}
++
++type reservation struct {
++	*coordination.Lease
++	sc *Controller
++}
++
++func (sc *Controller) readLease(ctx context.Context, folder string) (*reservation, error) {
++	if folder != "agent-a" && folder != "agent-b" {
++		return nil, fmt.Errorf("invalid folder")
++	}
++	obj := &coordination.Lease{}
++	if err := sc.cache.GetAPIReader().Get(ctx, client.ObjectKey{Namespace: os.Getenv("AGC_CFS_NS"), Name: "cfs-direct-" + folder}, obj); err != nil {
++		return nil, err
++	}
++	if obj.Labels["app"] != "cfs-direct-manager" {
++		return nil, fmt.Errorf("wrong scope")
++	}
++	return &reservation{obj, sc}, nil
++}
++func (l *reservation) save(phase string) error {
++	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
++	defer cancel()
++	if phase == "free" {
++		l.Annotations = map[string]string{}
++		l.Spec.HolderIdentity = nil
++	}
++	l.Annotations["phase"] = phase
++	if e := l.sc.cache.GetClient().Update(ctx, l.Lease); e != nil {
++		klog.Errorf("CFS CAS %s failed: %v", l.Name, e)
++		return e
++	}
++	klog.Infof("CFS lease %s %s %s %s", l.Name, phase, l.Annotations["sid"], l.ResourceVersion)
++	return nil
++}
++func (sc *Controller) reserve(ctx context.Context, folder, phase string, sbx infra.Sandbox) (*reservation, error) {
++	l, e := sc.readLease(ctx, folder)
++	if e != nil {
++		return nil, e
++	}
++	if sbx == nil {
++		if l.Annotations["phase"] != "free" {
++			return nil, fmt.Errorf("occupied")
++		}
++		holder := os.Getenv("HOSTNAME")
++		l.Spec.HolderIdentity = &holder
++	} else if l.Annotations["sid"] != sbx.GetSandboxID() || l.Annotations["uid"] != string(sbx.GetUID()) || l.Annotations["phase"] != phase {
++		return nil, fmt.Errorf("stale claim")
++	}
++	if e = l.save("locked"); e != nil {
++		return nil, e
++	}
++	return l, nil
++}
++func (l *reservation) activate(sbx infra.Sandbox, t *transfer, user string, ttl int) error {
++	l.Annotations = map[string]string{"sid": sbx.GetSandboxID(), "uid": string(sbx.GetUID()), "pod": string(t.pod.UID), "node": t.pod.Spec.NodeName, "volume": t.handle, "user": user, "deadline": strconv.FormatInt(time.Now().Unix()+int64(ttl), 10)}
++	return l.save("active")
++}
++func (l *reservation) detach(ctx context.Context, sbx infra.Sandbox) error {
++	t, e := l.sc.locate(ctx, sbx.GetNamespace(), sbx.GetName(), sbx.GetLabels()[folderLabel])
++	if e != nil {
++		return e
++	}
++	if string(t.pod.UID) != l.Annotations["pod"] || t.pod.Spec.NodeName != l.Annotations["node"] || t.handle != l.Annotations["volume"] {
++		return fmt.Errorf("workspace binding changed")
++	}
++	return t.close(ctx)
++}
++
++// The short lab deadline applies to active claims. Never steal an in-flight
++// operation. An ambiguous crash during a transition requires reconciliation.
++func (sc *Controller) sweepCFS(ctx context.Context) {
++	tick := time.NewTicker(3 * time.Second)
++	defer tick.Stop()
++	for {
++		select {
++		case <-ctx.Done():
++			return
++		case <-tick.C:
++			for _, f := range []string{"agent-a", "agent-b"} {
++				sc.expireCFS(ctx, f)
++			}
++		}
++	}
++}
++func (sc *Controller) expireCFS(parent context.Context, f string) {
++	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
++	defer cancel()
++	l, e := sc.readLease(ctx, f)
++	if e != nil || l.Annotations["phase"] != "active" {
++		return
++	}
++	deadline, e := strconv.ParseInt(l.Annotations["deadline"], 10, 64)
++	if e != nil || deadline > time.Now().Unix() {
++		return
++	}
++	user := l.Annotations["user"]
++	sbx, e := sc.manager.GetSandbox(ctx, user, claimedSandboxStates, infra.GetSandboxOptions{Namespace: l.Namespace, SandboxID: l.Annotations["sid"]})
++	if e != nil || sbx.GetLabels()[folderLabel] != f || string(sbx.GetUID()) != l.Annotations["uid"] {
++		return
++	}
++	if l.save("reaping") != nil {
++		return
++	}
++	if e = l.detach(ctx, sbx); e != nil {
++		_ = l.save("active")
++		return
++	}
++	if e = sc.manager.DeleteSandbox(ctx, sandboxmanager.DeleteSandboxOptions{Sandbox: sbx, User: user}); e != nil {
++		_ = l.save("quarantine")
++		return
++	}
++	_ = l.save("free")
++}
