@@ -2,6 +2,8 @@
 
 [简体中文](README_zh.md) · [Main guide](../README.md) · [Validation](../validation.md)
 
+> This is the local adapter from the video. It uses a static NFS PV and node brokers. For the official Tencent Cloud CSI Node plugin, follow the [six-step CFS CSI guide](../cfs-csi/README.md).
+
 To use one filesystem concurrently on two nodes, provision one dedicated CFS export and one RWX PVC. Both Agents use `workspace-pool` and write files with the same name under their respective `/workspace` directories. The backend owns the mapping from Agent to authorized directory.
 
 ```mermaid

@@ -2,6 +2,8 @@
 
 [English](README.md) · [主教程](../README_zh.md) · [验证记录](../validation.md)
 
+> 这是视频中的本机适配服务，使用静态 NFS PV 和节点挂载组件。使用腾讯云 CFS 官方 CSI Node 插件时，请按 [CFS-CSI 六步教程](../cfs-csi/README_zh.md)操作。
+
 多台机器同时使用一份文件系统时，管理员准备一个专用 CFS 和一个 RWX PVC。两个 Agent 共用模板 `workspace-pool`，在各自的 `/workspace` 下写同名文件。业务后端保存 Agent 与授权目录的关系。
 
 ```mermaid

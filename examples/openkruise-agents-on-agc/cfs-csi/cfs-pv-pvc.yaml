@@ -1,0 +1,36 @@
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: pv-cfs-workspace
+spec:
+  storageClassName: ''
+  capacity:
+    storage: 10Gi
+  accessModes:
+  - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  claimRef:
+    namespace: sandbox-system
+    name: cfs-shared
+  csi:
+    driver: com.tencent.cloud.csi.cfs
+    volumeHandle: sandbox-system-cfs-dynamic
+    volumeAttributes:
+      host: 192.0.2.10
+      path: "/"
+      vers: '4'
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cfs-shared
+  namespace: sandbox-system
+spec:
+  storageClassName: ''
+  volumeName: pv-cfs-workspace
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 10Gi

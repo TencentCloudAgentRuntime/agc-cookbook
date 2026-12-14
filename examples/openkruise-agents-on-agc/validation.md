@@ -23,7 +23,15 @@ The controller kept the same SandboxSet UID. The verifier drained **idle** stock
 
 Each run used fresh ordinary PVC mounts for readback. This tests application files across a controlled handoff. Process restoration, native pause/resume and node failure were outside the experiment. Each timestamp precedes an append followed by flush and fsync. Comparisons rely on synchronized clocks. The samples establish overlap and readback, without latency or uninterrupted-service guarantees.
 
-## CFS 子目录 · CFS directories
+## 腾讯云 CFS-CSI · Tencent Cloud CFS CSI
+
+[六步教程](cfs-csi/README_zh.md) · [Guide](cfs-csi/README.md) · [脱敏结果 / Evidence](cfs-csi/validation.json)
+
+2026-12-14，腾讯云 CFS 通用标准型，`SD`、NFSv4。按文件系统 ID 查询云 API 验证了挂载点与测试记录一致。`cfs-pool` 使用原版 E2B SDK 直连 Manager。两个预热 Cube 位于不同节点，日志记录了官方驱动的 `NodePublishVolume` 和对应的目录发布。A、B 各写 24 行，写入窗口重叠 2.46 秒。A 正常解挂并释放后，B 在原容器写入新文件。独立只读 Pod 回读两份 SHA-256 和 B 的新增内容通过。未验证 A 解挂期间 B 逐时刻连续写入。
+
+The official CFS CSI Node v2.0.6 plugin ran inside each Cube. The test used a Cube-adapted Controller, custom CLI and bridge. After explicit unpublish and release of A, B wrote again in its original container. Both digests and the additional file matched on independent readback. The later cloud lookup, manifest rebuild and recorded CSI log checks ran without a new claim. This does not validate kubelet-managed CSI mounts, strong tenant isolation or a clean upstream installation.
+
+## CFS 本机适配方案 · Local CFS adapter
 
 同一个 `workspace-pool`、一个静态 NFS PV 和一份 RWX PVC。A、B 来自领取前记录的两个预热 Pod，分布在两个节点。两者各自写入名为 `concurrent` 的文件，写入窗口重叠，各 24 行。对方标记和输出不可见。通过父目录或符号链接访问对方标记均未成功。跨归属和四种非授权路径请求均返回 403，重复领取同一目录返回 409。
 

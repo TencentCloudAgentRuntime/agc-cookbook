@@ -1,6 +1,6 @@
 # Provide E2B sandboxes on AGC with OpenKruise Agents
 
-[简体中文](README_zh.md) · [Dynamic AWV](dynamic-awv/README.md) · [CFS directories](cfs-subpath/README.md) · [Validation](validation.md)
+[简体中文](README_zh.md) · [Dynamic AWV](dynamic-awv/README.md) · [Tencent Cloud CFS CSI](cfs-csi/README.md) · [Local CFS adapter](cfs-subpath/README.md) · [Validation](validation.md)
 
 Two assistants share one environment template and keep their own files. The unmodified E2B Python SDK claims prewarmed Cubes from one pool. Agent A releases its sandbox, claims another on a different node, reads 41 from its original volume and writes 42. Agent B keeps writing throughout.
 
@@ -8,7 +8,7 @@ Two assistants share one environment template and keep their own files. The unmo
 
 https://github.com/user-attachments/assets/3d6a85eb-9391-4e1b-9d43-6ada3e1e441b
 
-[Download the MP4 (04:26)](media/openkruise-agents-on-agc-demo.mp4) · Xiaoyi Mandarin narration with Chinese captions. The replay uses recorded cluster events. Jump to 02:33 for the cross-node claim and 03:18 for CFS subdirectories on two nodes.
+[Download the MP4 (04:26)](media/openkruise-agents-on-agc-demo.mp4) · Xiaoyi Mandarin narration with Chinese captions. The replay uses recorded cluster events. Jump to 02:33 for the cross-node claim and 03:18 for the local CFS adapter. For the official CSI node plugin follow the [six-step guide](cfs-csi/README.md).
 
 ## Deployment design
 
@@ -17,12 +17,13 @@ https://github.com/user-attachments/assets/3d6a85eb-9391-4e1b-9d43-6ada3e1e441b
 | Requirement | Claim input | Operator setup |
 | --- | --- | --- |
 | [Separate volumes](dynamic-awv/README.md) (default) | Template and assigned PVC name | One AWV per Agent. One writer per volume, sequential node handoff |
-| [Concurrent access to one filesystem across nodes](cfs-subpath/README.md) | Template and authorized subdirectory | One CFS filesystem, one RWX PVC and a directory per Agent |
+| [Tencent Cloud CFS CSI at claim time](cfs-csi/README.md) | `cfs-pool`, PV and `subPath` via Manager | Resolve a cloud mount target by filesystem and VPC ID. Inject the official CSI Node service into each Cube |
+| [Local CFS adapter shown in the video](cfs-subpath/README.md) | Template and authorized subdirectory | One CFS filesystem, one RWX PVC and a directory per Agent |
 | [Mount on creation](static-awv/README.md) | Template with a fixed PVC | One dedicated template per workspace, created on demand without a dynamic mount adapter |
 
 The [single AWV directory experiment](experiments/awv-subpath/README.md) only demonstrated same-node distribution. Choose CFS for concurrent access to a shared filesystem across nodes.
 
-> **Scope**　The client SDK is unmodified. Claim-time selection depends on the lifecycle adapter and mount management components in this example. The public OpenKruise Agents v0.6.0 chart lacks the generic `csi` injection template. Use a dedicated test cluster. The lab needs a node CSI socket or privileged mount operations. Hostile tenant isolation, adapter HA, expiry and node failure recovery have not been validated.
+> **Scope**　The client SDK is unmodified. Dynamic AWV and the CFS video use lifecycle adapters. The direct CFS CSI lab needs an [injection template](cfs-csi/cfs-csi.template.json), a custom storage CLI and an in-Cube helper. The public OpenKruise Agents v0.6.0 chart lacks the generic `csi` injection template. Use a dedicated test cluster. The lab needs a node CSI socket or privileged mount operations. Hostile tenant isolation, adapter HA, expiry and node failure recovery have not been validated.
 
 ## Architecture
 
@@ -30,6 +31,9 @@ The [single AWV directory experiment](experiments/awv-subpath/README.md) only de
 flowchart LR
     SDK["Backend · E2B SDK"] -->|"Create and release"| API["Lifecycle adapter"]
     API -->|"Authorize and claim"| M["OpenKruise Manager"]
+    SDK -->|"Direct CFS CSI claims"| M
+    M -->|"CFS CSI"| CSI["Official CSI Node inside Cube"]
+    CSI -->|"NodePublishVolume"| Cloud["Tencent Cloud CFS directories"]
     M --> Pool["One SandboxSet · warm pool"]
     Pool --> A["Cube A · /workspace"]
     Pool --> B["Cube B · /workspace"]
@@ -41,7 +45,7 @@ flowchart LR
     G --> B
 ```
 
-The AWV adapter runs inside the cluster. The CFS lab runs its adapter on the operator’s machine. Both acquire a Cube from the Manager, verify the mount inside the Guest and only then return the sandbox. Tests use ClusterIP Services and loopback port forwarding.
+The AWV adapter runs inside the cluster. The video uses a local CFS adapter. The [direct CFS CSI path](cfs-csi/README.md#cfs-csi) uses Manager and the official `csi-tencentcloud-cfs` plugin inside each Cube. Operators explicitly unpublish before release. Tests use ClusterIP Services and loopback port forwarding.
 
 ## Application developers
 
@@ -74,7 +78,9 @@ finally:
 
 Stop all writers before calling `kill()`. Run the example again with the same PVC to see two lines of `hello`. AWV manages remote persistence in COS. Your application does not need to construct paths or upload the files itself.
 
-For CFS, replace the create call with the following code and keep the same `connection` and `try/finally` block. The adapter accepts only the directory assigned to this key. The application backend must first authorize the user for the requested Agent.
+For Tencent Cloud CFS CSI, use `e2b.agents.kruise.io/csi-volume-config` and validate the workspace marker. Follow the [six-step guide](cfs-csi/README.md) to unpublish before `kill()`.
+
+Only for the local CFS adapter, replace the create call with the following code and keep the same `connection` and `try/finally` block. The adapter accepts only the directory assigned to this key. The application backend must first authorize the user for the requested Agent.
 
 ```python
 import json
@@ -89,6 +95,8 @@ sandbox = Sandbox.create(
 ```
 
 ## Cluster operators
+
+**Tencent Cloud CFS users** can go directly to the [CFS CSI guide](cfs-csi/README.md). The following commands and connection table cover the default AWV lab.
 
 1. Use a dedicated cluster without another OpenKruise Agents installation. Pick two Ready AMD64 Cube nodes whose names match their hostname labels. You need Kubernetes 1.29+, native sidecars, the `cube` RuntimeClass and permission to manage CRDs, webhooks, RBAC, PVs, mounts and Pod exec. The default workflow requires a healthy AWV CSI controller, a ready CSI Pod on each node and the `awv-btrfs` StorageClass.
 2. Install Bash, kubectl, Helm 3, Make, Python 3.10+, uv, jq, curl, shasum and Go 1.23+. Check access to the pinned images or use the [mirror instructions](static-awv/README.md#pull-the-images). Optional `CONTROLLER_OVERRIDES` and `MANAGER_OVERRIDES` point to additional Helm values files.
@@ -106,7 +114,7 @@ make example-setup EXAMPLE=openkruise-agents-on-agc
 make example-run EXAMPLE=openkruise-agents-on-agc
 ```
 
-`setup` verifies chart hashes, installs the Controller, Manager and Gateway, and filters out the bundled public Ingress. The default `run` seeds two disks, warms the pool, performs the handoff and verifies both volumes. It changes idle replica placement in this test pool. For deployment without the automated run see the [operator runbook](dynamic-awv/runbook.md). For CFS substitute the [CFS command](cfs-subpath/README.md) for the last step.
+`setup` verifies chart hashes, installs the Controller, Manager and Gateway, and filters out the bundled public Ingress. The default `run` seeds two disks, warms the pool, performs the handoff and verifies both volumes. It changes idle replica placement in this test pool. For deployment without the automated run see the [operator runbook](dynamic-awv/runbook.md). The video uses the [local CFS adapter command](cfs-subpath/README.md).
 
 | Setting | AWV in-cluster example (replace NS) | External application network example |
 | --- | --- | --- |
@@ -120,7 +128,7 @@ The external domains are examples. Provision DNS, TLS, routes and access control
 
 The lab pre-registers two Agents and seeds fresh test disks to simulate existing workspaces. For more Agents, replace the fixed disk names, directory allowlist and RBAC grants with trusted tenant and workspace registration. Validate every assignment server-side. Size templates by runtime, warm replicas by concurrency and independent volumes by the number of Agents requiring persistence.
 
-## Workspace lifecycle
+## AWV workspace lifecycle
 
 | Phase | What happens |
 | --- | --- |
@@ -144,6 +152,6 @@ The original SDK run kept the same SandboxSet UID, PVC UID, PV UID and volume ha
 
 ## Clean up
 
-Stop writers and release sandboxes first. Only after confirming the test data can be discarded, follow [AWV cleanup](dynamic-awv/runbook.md#cleanup) or [CFS cleanup](cfs-subpath/README.md#clean-up). Namespace deletion removes PVCs. A PV with `Delete` may remove storage. A retained volume needs operator action.
+For direct Manager claims follow the [CFS CSI recovery instructions](cfs-csi/OPERATIONS.md). For adapter-based labs, stop writers and release sandboxes first. Only after confirming the test data can be discarded, follow [AWV cleanup](dynamic-awv/runbook.md#cleanup) or [CFS cleanup](cfs-subpath/README.md#clean-up). Namespace deletion removes PVCs. A PV with `Delete` may remove storage. A retained volume needs operator action.
 
 See [AGC workspaces](https://cloud.tencent.com/document/product/1814/139243), [OpenKruise Agents v0.6.0](https://github.com/openkruise/agents/releases/tag/v0.6.0) and [E2B API keys](https://openkruise.io/kruiseagents/user-manuals/api-keys-and-teams#create-api-key).
