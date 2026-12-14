@@ -1,6 +1,6 @@
 # Mount an existing AWV when claiming a prewarmed Cube
 
-[简体中文](README_zh.md) · [Operator runbook](runbook.md) · [Validation record](validation.md) · [Demo video (from 1:57)](../README.md#demo-video)
+[简体中文](README_zh.md) · [Operator runbook](runbook.md) · [Validation record](validation.md) · [Demo video](../README.md#demo-video)
 
 Use this lab when each Agent already has its own AWV and several Agents share a prewarmed pool. Each warm Cube starts with a separate empty mount directory. On claim, an in-cluster E2B adapter reserves the requested workspace for one writer, claims a ready Cube, and returns the sandbox after confirming that the Guest can see the AWV mount.
 
@@ -31,11 +31,11 @@ sandbox = Sandbox.create(
     sandbox_url=os.environ["E2B_SANDBOX_URL"],
     api_key=os.environ["E2B_API_KEY"],
     timeout=600,
+    request_timeout=105,
 )
 try:
     print(sandbox.commands.run("ls -la /workspace").stdout)
 finally:
-    # Wait for this sandbox's write tasks to finish before releasing it.
     sandbox.kill()
 ```
 
@@ -44,8 +44,8 @@ The application supplies the PVC name. The adapter passes the bound PV's actual 
 ## Cluster operators
 
 1. Install the upstream OpenKruise Agents components in an isolated test namespace and warm two Cubes. Provision two test AWVs and seed them with different files.
-2. Deploy the adapter and the AWV node management Pod. Each warm Pod has a separate mount directory keyed by Pod UID. Register the corresponding PVC for each of the two application keys.
+2. Deploy the adapter and an AWV management Pod on each of the two nodes. Each warm Pod has a separate mount directory keyed by Pod UID. Register the corresponding PVC for each of the two application keys.
 3. Give application developers the adapter URL as E2B `api_url` and the upstream Gateway URL as `sandbox_url`. The lab uses ClusterIP Services and port forwarding. The Manager lifecycle port is restricted to trusted components.
 4. Once application writers have exited, `kill()` releases the Guest mount, invokes node CSI unpublish, and waits for the PV to reach `RemoteReady`. The adapter then deletes the sandbox and clears the writer reservation.
 
-This lab covers two Agents, two independent AWVs, and explicit SDK release on one AMD64 Cube node. Timeout cleanup, node failure recovery, and adapter high availability still require validation. Cluster operators own access to the node CSI socket and Guest mount administration. [Commands and cleanup order](runbook.md)
+The verifier moves only the unclaimed stock of the same SandboxSet to the target node. A releases its sandbox, claims again with the same template and PVC, reads 41 and writes 42. B retains its original Pod and container. This tests file continuity. Process restoration, expiry, node failure and adapter HA remain untested. [Operator steps](runbook.md) · [Main guide](../README.md)

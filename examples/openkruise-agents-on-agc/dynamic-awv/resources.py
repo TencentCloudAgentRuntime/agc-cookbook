@@ -3,7 +3,7 @@
 import json
 import sys
 
-from settings import DRIVER, LABEL, NAMESPACE as NS, PYTHON_IMAGE, STORAGE_CLASS, selected_node
+from settings import DRIVER, LABEL, NAMESPACE as NS, PYTHON_IMAGE, STORAGE_CLASS, selected_node, target_node
 
 NODE = selected_node()
 IMAGE = "ccr.ccs.tencentyun.com/tkeimages/postgres:16-alpine"
@@ -72,17 +72,19 @@ def pool():
     })
 
 
-def operator():
+def operator(node, suffix):
     mount = {"name": "socket", "mountPath": "/node-csi", "readOnly": True}
     socket = {"name": "socket", "hostPath": {"path": "/var/lib/kubelet/plugins/" + DRIVER, "type": "Directory"}}
-    return obj("Pod", "awv-node-operator", spec=base(container("operator", volumeMounts=[mount],
-        env=[{"name": "AWV_NAMESPACE", "value": NS}]), volumes=[socket]))
+    spec = base(container("operator", volumeMounts=[mount],
+        env=[{"name": "AWV_NAMESPACE", "value": NS}]), volumes=[socket])
+    spec["nodeSelector"]["kubernetes.io/hostname"] = node
+    return obj("Pod", "awv-node-" + suffix, spec=spec)
 
 
-MODE = sys.argv[1]
-resources = {
-    "seed": lambda: [pvc(agent) for agent in "ab"] + [consumer(agent, "seed") for agent in "ab"],
-    "pool": lambda: [operator(), pool()],
-    "readback": lambda: [consumer(agent, "readback") for agent in sys.argv[2:]],
-}[MODE]()
-print(json.dumps({"apiVersion": "v1", "kind": "List", "items": resources}))
+if __name__ == "__main__":
+    resources = {
+        "seed": lambda: [pvc(agent) for agent in "ab"] + [consumer(agent, "seed") for agent in "ab"],
+        "pool": lambda: [operator(NODE, "source"), operator(target_node(), "target"), pool()],
+        "readback": lambda: [consumer(agent, "readback") for agent in sys.argv[2:]],
+    }[sys.argv[1]]()
+    print(json.dumps({"apiVersion": "v1", "kind": "List", "items": resources}))

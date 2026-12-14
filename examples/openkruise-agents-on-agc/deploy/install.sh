@@ -32,6 +32,7 @@ set --
 if [ -n "${IMAGE_MIRROR:-}" ]; then
     set -- --set-string "agentRuntime.image.repository=$IMAGE_MIRROR/agent-runtime"
 fi
+if [ -n "${CONTROLLER_OVERRIDES:-}" ]; then set -- "$@" -f "$CONTROLLER_OVERRIDES"; fi
 helm install agents-sandbox-controller "$state/charts/agents-sandbox-controller-0.6.0.tgz" \
     -n "$namespace" -f "$here/controller-values.yaml" "$@"
 kubectl -n "$namespace" get deployment agents-sandbox-controller -o json | python3 -c '
@@ -53,6 +54,7 @@ if [ -n "${IMAGE_MIRROR:-}" ]; then
         --set-string "controller.repository=$IMAGE_MIRROR/sandbox-manager" \
         --set-string 'imagePullSecrets[0].name=image-mirror'
 fi
+if [ -n "${MANAGER_OVERRIDES:-}" ]; then set -- "$@" -f "$MANAGER_OVERRIDES"; fi
 helm install agents-sandbox-manager "$state/charts/agents-sandbox-manager-0.6.0.tgz" -n "$namespace" \
     -f "$here/manager-values.yaml" --set-file "e2b.adminApiKey=$state/admin-key" \
     --post-renderer "$here/clusterip-only.py" --wait --timeout 260s "$@"

@@ -1,6 +1,6 @@
 # 在领取预热 Cube 时动态挂载已有 AWV
 
-[English](README.md) · [管理员复现步骤](runbook.md) · [实测记录](validation.md) · [演示视频（1:57 起）](../README_zh.md#演示视频)
+[English](README.md) · [管理员复现步骤](runbook.md) · [实测记录](validation.md) · [演示视频](../README_zh.md#演示视频)
 
 适用于业务已经为每个 Agent 准备好独立 AWV，希望多个 Agent 共用一个预热池，在领取时挂回各自原盘的场景。预热 Cube 启动时有独立的空挂载目录。收到领取请求后，集群内的 E2B 适配服务为这一块盘登记写入权，领取原预热 Cube，并在 Guest 看到 AWV 挂载后返回沙箱。
 
@@ -31,11 +31,11 @@ sandbox = Sandbox.create(
     sandbox_url=os.environ["E2B_SANDBOX_URL"],
     api_key=os.environ["E2B_API_KEY"],
     timeout=600,
+    request_timeout=105,
 )
 try:
     print(sandbox.commands.run("ls -la /workspace").stdout)
 finally:
-    # 等本沙箱的写入任务退出后，释放工作区和 Cube。
     sandbox.kill()
 ```
 
@@ -44,8 +44,8 @@ finally:
 ## 管理员如何提供
 
 1. 在独立验证命名空间部署官方 OpenKruise Agents，并设置两个预热副本。创建两块测试 AWV，提前写入不同标记。
-2. 部署适配服务与 AWV 节点管理 Pod。每个预热 Pod 的挂载目录按 Pod UID 隔离。为两个业务 Key 分别登记对应的 PVC。
+2. 部署适配服务与两个节点各自的 AWV 管理 Pod。每个预热 Pod 的挂载目录按 Pod UID 隔离。为两个业务 Key 分别登记对应的 PVC。
 3. 将适配服务地址作为 E2B `api_url`，将官方 Gateway 作为 `sandbox_url`。测试使用 ClusterIP 和端口转发，Manager 的生命周期端口限制在受信组件内。
-4. 接到 `kill()` 后先确认业务写入已退出，再由 Guest 管理容器正常解挂，随后等待 AWV CSI 完成解挂及 PV 到达 `RemoteReady`。管理端这时才回收 Cube、释放写入登记。
+4. 业务方先停止写入，再调用 `kill()`。由 Guest 管理容器正常解挂，随后等待 AWV CSI 完成解挂及 PV 到达 `RemoteReady`。管理端这时才回收 Cube、释放写入登记。
 
-本实验固定使用一个 AMD64 Cube 节点，验证两块独立 AWV、两个 Agent 和 SDK 主动回收。超时回收、节点异常和适配服务的高可用仍需验证。涉及节点 CSI socket 和 Guest 挂载管理的组件由管理员部署。[完整命令与清理顺序](runbook.md)
+验证器先让 A、B 在源节点领取，再把同一 SandboxSet 的空闲副本调往目标节点。A 释放后用同一个模板名和 PVC 重新领取，读回 41 并写入 42。B 保持原 Pod 和容器运行。这里验证的是文件接续，未测试进程恢复、超时回收、节点故障和适配服务高可用。[管理员步骤](runbook.md) · [返回主教程](../README_zh.md)

@@ -11,9 +11,9 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, ProxyHandler
 
-from settings import DRIVER, LABEL, NAMESPACE as NS, kubectl_args, selected_node
+from settings import DRIVER, LABEL, NAMESPACE as NS, kubectl_args, selected_node, target_node
 
-NODE = selected_node()
+OPERATORS = {selected_node(): "awv-node-source", target_node(): "awv-node-target"}
 TEMPLATE = "awv-pool"
 LEASE = "validation.agc.tencent.com/awv-lease"
 PHASE = "agent-workspace.tke.cloud.tencent.com/placement-phase"
@@ -88,8 +88,10 @@ def resolve(name):
     return pvc, pv
 
 
-def phase(pv):
-    return pv["metadata"]["annotations"][PHASE]
+def remote_ready(pv):
+    annotations = pv["metadata"]["annotations"]
+    return (annotations.get(PHASE) == "RemoteReady"
+            and not annotations.get("agent-workspace.tke.cloud.tencent.com/placement-owner-node"))
 
 
 def backend(method, path, key, body=None):
@@ -117,7 +119,7 @@ def check_pod(name, uid=None):
     spec = pod["spec"]
     actual = pod["metadata"]
     if (actual["labels"].get(LABEL) != NS
-            or spec["nodeName"] != NODE or spec["runtimeClassName"] != "cube"
+            or spec["nodeName"] not in OPERATORS or spec["runtimeClassName"] != "cube"
             or (uid is not None and actual["uid"] != uid)
             or actual.get("deletionTimestamp")
             or not any(c["type"] == "Ready" and c["status"] == "True"
@@ -131,7 +133,11 @@ def node_csi(action, pod, pv):
     descriptor = dict(handle=csi["volumeHandle"], fsType=csi["fsType"],
                       attributes=csi["volumeAttributes"], podUID=pod["metadata"]["uid"],
                       podName=pod["metadata"]["name"])
-    kube("exec", "-i", "awv-node-operator", "--", "/tmp/awv-csi", action,
+    node = pod["spec"]["nodeName"]
+    operator = OPERATORS[node]
+    if get("pod", operator)["spec"]["nodeName"] != node:
+        raise RuntimeError("Node operator placement mismatch")
+    kube("exec", "-i", operator, "--", "/tmp/awv-csi", action,
          data=json.dumps(descriptor).encode(), timeout=62)
 
 
@@ -165,7 +171,7 @@ nsenter -t "$pid" -m -r -w/ -- /bin/umount /mnt/awv/workspace
 def wait_remote(pv_name):
     deadline = time.monotonic() + 70
     while time.monotonic() < deadline:
-        if phase(get("pv", pv_name)) == "RemoteReady":
+        if remote_ready(get("pv", pv_name)):
             return
         time.sleep(1)
     raise RuntimeError("AWV has not reached RemoteReady")
@@ -204,7 +210,7 @@ def claim(key, disk, body):
     if body.get("metadata") or body.get("autoPause") or body.get("autoResume") or body.get("secure") is not True:
         raise Rejected(HTTPStatus.BAD_REQUEST, "This validation API requires a secure warm claim without lifecycle overrides")
     pvc, pv = resolve(disk)
-    if lease(pvc) or phase(pv) != "RemoteReady":
+    if lease(pvc) or not remote_ready(pv):
         raise Rejected(HTTPStatus.CONFLICT, "AWV already allocated or still being released")
     entry = {"phase": "reserving"}
     update_lease(pvc, entry)
@@ -227,7 +233,8 @@ def claim(key, disk, body):
         pod = check_pod(name)
         entry.update(uid=pod["metadata"]["uid"], published=True)
         update_lease(get("pvc", disk), entry)
-        log("selected", disk=disk, sandbox=entry["sandbox"], uid=entry["uid"])
+        log("selected", disk=disk, sandbox=entry["sandbox"], uid=entry["uid"],
+            node=pod["spec"]["nodeName"], pv=pv["metadata"]["name"])
         node_csi("publish", pod, pv)
         log("node_publish", disk=disk, sandbox=entry["sandbox"], uid=entry["uid"])
         mounted(name)

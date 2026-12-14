@@ -1,26 +1,47 @@
-# OpenKruise Agents on AGC 验证记录
+# 验证记录 · Validation
 
-[中文指南](README_zh.md) · [English guide](README.md)
+[中文](README_zh.md) · [English](README.md) · [脱敏时间线 / Recorded samples](evidence.json) · [静态挂载 / Static AWV](static-awv/validation.md)
 
-2026-12-11 在新加坡 AMD64 AGC 的干净命名空间执行 `make example-setup` 和 `make example-run`。服务端 Kubernetes 为 `v1.34.1-tke.8`，OpenKruise Agents 为 `v0.6.0`，agent-runtime 为 `v0.3.0`，原版 E2B Python SDK 为 `2.50.0`。Manager 和 Gateway 经集群内 ClusterIP 访问。AWV StorageClass 为 `awv-btrfs`，两块 PVC 各申请 1 GiB。
+2026-12-14 · AGC Singapore · Kubernetes 1.34.1 · two AMD64 Cube nodes · OpenKruise Agents 0.6.0 · agent-runtime 0.3.0 · E2B Python 2.50.0 · AWV CSI 0.0.16 · CFS Standard NFS 4.0
 
-## 双 Agent 工作区
+## 独立 AWV · Independent volumes
 
-| 验收项 | 观测结果 |
-| --- | --- |
-| 独立挂载 | 两个 Cube 的 Pod 各自只引用本 Agent 的 PVC。两个 PVC UID、PV 名称及卷标识分别不同。 |
-| 并发读写 | 客户端两组操作由同步点同时放行，上传订单并下载结果的时间窗口重叠 276 毫秒。A、B 在各自的 `/workspace/result.json` 分别读回 `{"paid": 50}`、`{"paid": 7}`。 |
-| 交叉读取 | A、B 都找不到对方的标记文件。文件接口正向读均通过。交叉令牌在 A 迁移前分别返回 HTTP 401 和 401，迁移后分别返回 HTTP 401 和 401。 |
-| A 跨节点接续 | SDK 销毁旧沙箱。脚本等旧 Sandbox 和 Pod 消失并回读对应 `node_unpublish_done`，随后在另一节点重建 A。新 Pod UID 与旧 Pod 不同，PVC UID、PV 和卷标识相同。SDK 先读回原 CSV 和原结果，核对原结果 SHA-256，再追加订单，结果为 `{"paid": 65}`。 |
-| B 继续写入 | B 在四个阶段写入并读回 `progress.txt`。其中一笔发生在 A 已解挂、替换实例尚未创建时，另一笔发生在发起替换后、A 续算前。B 的 Sandbox ID、Pod UID 和主容器 ID 一致，原订单结果仍为 `{"paid": 7}`。 |
-| 安全交接与回收 | 为 A、B 分别申请 Lease，重复获取被拒绝。记录了 A 两次和 B 一次与 Pod UID、卷标识对应的 CSI 解挂。 |
+同一个 `awv-pool`，两块已预写标记的 1 GiB RWO AWV。A、B 的 Pod UID 和容器 ID 均匹配领取前的 Ready 副本。A 使用 B 的 PVC 返回 403，重复领取正在使用的 A 盘返回 409。业务方只传模板和自己的 PVC。适配服务校验归属，完成 CSI 发布并检查 Guest 挂载后才交付。
 
-## E2B 与通用预热池
+The controller kept the same SandboxSet UID. The verifier drained **idle** stock only, changed its node selector and warmed two target replicas while the original two claims remained active. The source node stayed online. Agent A saved 41 to a file, released its first claim and obtained a different prewarmed Pod on the target. Its PVC UID, PV UID and CSI volume handle matched the originals. B retained its Pod and container with zero restarts.
 
-原版 SDK 实测按需创建、重连读回文件、从预热池领取同一个 Pod 和主容器、补回 Ready 副本。错误管理 Key 与错误沙箱令牌均被拒绝。SDK 主动销毁和 30 秒 TTL 均回收 Sandbox 和 Pod。
+| 相对时间 / Seconds | A 的事件 / Event | B 的写入 / B writes |
+| --- | --- | --- |
+| 0.00 | SDK 调用 `kill()` / release starts | 已在写入 / writer active |
+| 1.81 → 3.07 → 4.21 | Guest 解挂 → CSI 解除发布 → `RemoteReady` 且原节点归属清空 / owner cleared | 同一文件句柄 / same open file |
+| 4.60 | `kill()` 返回 / release returns | 自起点累计 18 条 / 18 since start |
+| 9.76 | 新节点检查挂载后交付 / delivery on target after mount check | 持续写入 / ongoing |
+| 13.51 | 从原盘读出 41，续写并核对 42 / checkpoint advanced | 自起点累计 54 条，含上述 18 条 / 54 including the first 18 |
+| 最终回读 / fresh mounts | 两个文件 SHA-256 匹配，A 为 42 / both hashes matched | 59/59 逐行一致 / exact rows |
 
-此前同版本的动态挂载实测中，声明 `csi` runtime 的通用 SandboxSet 因缺少注入模板而没有可领取副本，Controller 报 `injection template csi not found`。当前带盘示例通过标准 PVC 挂载。
+每轮用普通 PVC 挂载回读。文件接续不恢复进程内存。此处验证受控释放与跨节点重领，未模拟宕机或验证原生暂停恢复。写入程序在每次追加前取时间戳，随后 flush 和 fsync。跨主机比较依赖时钟同步，数据用于说明并发和持久化，不代表性能或无停顿保证。
 
-## 范围和清理
+Each run used fresh ordinary PVC mounts for readback. This tests application files across a controlled handoff. Process restoration, native pause/resume and node failure were outside the experiment. Each timestamp precedes an append followed by flush and fsync. Comparisons rely on synchronized clocks. The samples establish overlap and readback, without latency or uninterrupted-service guarantees.
 
-本轮覆盖受控测试命名空间中的标准 PVC、文件隔离、Gateway 跨令牌拒绝和正常跨节点交接。业务后端的租户授权、任意网络路径的隔离、节点故障和 VM 暂停恢复仍需单独验收。两块测试 PV、命名空间、OpenKruise Agents 测试 CRD、镜像仓库和只读拉取账号均已回读确认回收。
+## CFS 子目录 · CFS directories
+
+同一个 `workspace-pool`、一个静态 NFS PV 和一份 RWX PVC。A、B 来自领取前记录的两个预热 Pod，分布在两个节点。两者各自写入名为 `concurrent` 的文件，写入窗口重叠，各 24 行。对方标记和输出不可见。通过父目录或符号链接访问对方标记均未成功。跨归属和四种非授权路径请求均返回 403，重复领取同一目录返回 409。
+
+Each node broker bound only the assigned directory. During A’s 9.19 s SDK release, B logged 46 writes on its original Pod and container with zero restarts. After both claims ended, the brokers were removed and a fresh Cube mounted the export. Both SHA-256 digests, all 48 concurrent rows and B’s 145 progress rows matched. This tests the allowed paths in this lab. See [single AWV sharing constraints](experiments/awv-subpath/README.md) for the separate control experiment.
+
+## 复跑范围 · Repeat run
+
+以上 AWV 数据来自分步执行 `lab.sh deploy` 和 `lab.sh verify` 的成功记录，CFS 数据来自 `MODE=cfs-subpath` 的完整运行。随后在新命名空间复跑默认 Make 命令，控制面安装成功，但 AWV CSI 控制器就绪副本数降到 0，`CreateVolume` 多次返回 `DeadlineExceeded`。两个新 PVC 都未绑定，未进入第二轮 SDK 领取。该次复跑未计入成功结果。
+
+The successful AWV run used the two lab phases separately. The CFS run used the packaged Make command. During an additional clean default Make run, installation succeeded but the AWV CSI controller had zero ready replicas. Repeated volume creation timeouts left both claims pending before any SDK calls. This repeat is excluded from the successful measurements.
+
+## 复核 · Recheck
+
+从示例根目录运行对应模式的检查。两个路径分别指向各自的测试状态目录。Use the state directory for the relevant run. Keep keys, internal identifiers and raw logs private.
+
+```bash
+python3 dynamic-awv/audit.py "$AWV_RUN_STATE"
+CFS_STATE="$CFS_RUN_STATE/cfs" python3 cfs-subpath/audit.py
+```
+
+[AWV SDK verifier](dynamic-awv/verify.py) · [CFS SDK verifier](cfs-subpath/verify.py) · [Earlier fault injection](dynamic-awv/validation.md)

@@ -1,203 +1,149 @@
 # 在 AGC 上用 OpenKruise Agents 提供 E2B 沙箱
 
-[English](README.md) · [实测记录](validation.md) · [动态挂载 AWV 实验](dynamic-awv/README_zh.md)
+[English](README.md) · [动态 AWV](dynamic-awv/README_zh.md) · [CFS 子目录](cfs-subpath/README_zh.md) · [实测记录](validation.md)
 
-在腾讯云 Agent 集群上部署 OpenKruise Agents，用原版 E2B Python SDK 领取预热 Cube 并执行 Python。两个 Agent 并发将订单和结果写入各自的 AWV。Agent A 跨节点挂回原卷并续算时，Agent B 继续写自己的工作区。
+两个个人助手用同一份模板启动，代码和进度却要各自保留。这里让两个 Agent 通过原版 E2B Python SDK 从同一个池子领取预热 Cube。A 结束运行后，在另一节点领取新沙箱，挂回自己的工作盘，从文件读出 41 并续写成 42。B 全程继续写自己的盘。
 
 ## 演示视频
 
-https://github.com/user-attachments/assets/14b37d58-faea-4a04-966c-e3e2a7c50088
+https://github.com/user-attachments/assets/3d6a85eb-9391-4e1b-9d43-6ada3e1e441b
 
-[下载 MP4（3:35）](media/openkruise-agents-on-agc-demo.mp4)
-
-视频使用晓伊旁白和中文字幕。**1:57** 开始演示原版 E2B SDK 领取预热 Cube 并挂回已有 AWV，挂载确认后才交付。**2:36** 回放 A 安全解挂到卷进入 `RemoteReady` 的过程，期间 B 在自己的盘上完成 6 次同步写入。
+[下载晓伊旁白版 MP4（04:26）](media/openkruise-agents-on-agc-demo.mp4) · 中文旁白和字幕，按集群实测记录回放。02:33 看 A 跨节点重领，03:18 看两个节点分别挂载 CFS 子目录。
 
 ## 方案说明
 
-OpenKruise Agents 通过两份 Helm Chart 部署。Controller 管理 Sandbox、SandboxSet 和预热池。Manager 在 `8080` 提供 E2B 生命周期 API，Gateway 在 `7788` 把命令和文件请求交给 Cube 内的 `agent-runtime`，也称 envd。AGC 用 `runtimeClassName: cube` 提供隔离执行环境。两个 Service 都是 ClusterIP。
+**模板定义运行环境，持久化工作区跟随 Agent。** 管理员创建一个 SandboxSet，按并发需求准备空闲副本。新增 Agent 时，业务后端保存工作区归属。每个沙箱里都使用 `/workspace`。
 
-示例使用 OpenKruise Agents `v0.6.0`、agent-runtime `v0.3.0` 和 E2B Python SDK `2.50.0`。SDK 运行在集群内，通过 Manager 管理沙箱，通过 Gateway 执行命令和读写文件。验证脚本从 Kubernetes Secret 读取管理员 Key，仅用于为实测签发租户 Key。
+| 业务需要 | 领取时传什么 | 管理员准备什么 |
+| --- | --- | --- |
+| [每个助手有独立工作盘](dynamic-awv/README_zh.md)（默认） | 模板名和自己的 PVC 名 | 每个 Agent 一块 AWV。单卷单写，正常释放后可跨节点挂回 |
+| [多个节点同时使用同一文件系统](cfs-subpath/README_zh.md) | 模板名和获准使用的子目录 | 一个 CFS 文件系统、一份 RWX PVC、每个 Agent 一个目录 |
+| [创建时固定挂盘](static-awv/README_zh.md) | 绑定指定 PVC 的模板名 | 每个工作区一份专用模板，按需启动，无需动态挂载组件 |
 
-通用预热池先启动一个 Cube。持久化路径通过工作区专属的零预热副本模板，把 AWV PVC 挂到 `/workspace`。模板通过 `fsGroup: 1000` 给 envd 执行用户提供工作区写权限。
+[单块 AWV 分目录实验](experiments/awv-subpath/README_zh.md)仅验证了同节点分发。需要跨节点并发共享文件系统时选 CFS。
 
-### 每个 Agent 使用独立工作区
-
-按租户和 Agent ID 绑定专属 SandboxSet 与 AWV PVC。比如 Agent A 挂载 `agent-a-workspace`，Agent B 挂载 `agent-b-workspace`。两个沙箱内部都使用 `/workspace`，分别读写各自的底层卷。采用此方案时，由业务后端校验调用方对 Agent 的权限，再用原版 E2B SDK 请求预先绑定的模板。PVC 引用由模板固定。
-
-同一 Agent 换节点时，保留原 PVC。等旧 Sandbox 和 Pod 消失，并确认 AWV CSI 已解挂，再让新 Cube 挂回这块卷。写入权按工作区协调，Agent A 换节点时，Agent B 可以继续使用自己的盘。ReadWriteOnce 限定卷的可写节点，工作区 Lease 负责协调同一工作区的写入。
-
-验证脚本为每个工作区分别获取 Lease，检查重复获取会被拒绝，并在交接前后验证两个 Agent 的挂载及文件令牌隔离。示例由验证客户端持有 Manager Key。Agent ID 的业务授权由接入方后端实现，Manager Key 本身不会检查工作区 Lease。
-
-固定版本 v0.6.0 的公开 Chart 缺少 `csi` 注入模板，声明该运行时的通用池无法就绪。持久化路径使用标准 PVC。参见[上游按需挂卷说明](https://openkruise.io/kruiseagents/user-manuals/ondemand-volume-mount)和 [AGC 工作区指南](https://cloud.tencent.com/document/product/1814/139243)。
-
-如果多个 Agent 共用预热池，并希望在领取时挂回各自原盘，可用[动态挂载 AWV 实验](dynamic-awv/README_zh.md)。实验使用原版 E2B SDK，并验证两个 Agent 独立用盘时的并发写入和安全解挂。
+> **验证范围**　原版 SDK 无修改。领取时选盘或选目录依赖本例额外的生命周期适配服务和挂载管理组件。OpenKruise Agents v0.6.0 公开 Chart 缺少通用 `csi` 注入模板。本例面向专用测试集群，涉及节点 CSI socket 或特权挂载操作，未验证不可信租户隔离、适配服务高可用、超时自动回收和节点故障接管。
 
 ## 架构图
 
 ```mermaid
 flowchart LR
-    SDK["集群内 E2B Python SDK"] -->|"创建、重连、销毁"| Manager["Sandbox Manager :8080"]
-    Manager -->|"根据 SandboxSet 申请沙箱"| K8s["Kubernetes API"]
-    Controller["Sandbox Controller"] -->|"管理 Sandbox 和预热池"| K8s
-    Controller --> Cold["按需创建的 AGC Cube"]
-    Controller --> Warm["预热池中的 AGC Cube"]
-    Controller --> A1["Agent A · 节点 1"]
-    Controller --> A2["Agent A · 节点 2"]
-    Controller --> B1["Agent B · 独立 Cube"]
-    SDK -->|"命令和文件"| Gateway["Sandbox Gateway :7788"]
-    Gateway -->|"envd :49983"| Cold
-    Gateway -->|"envd :49983"| Warm
-    Gateway --> A1
-    Gateway --> A2
-    Gateway --> B1
-    A1 -->|"挂载并写入 /workspace"| AWVA["AWV PVC · agent-a-workspace"]
-    A2 -->|"节点 1 解挂后挂回原卷"| AWVA
-    B1 -->|"挂载自己的 /workspace"| AWVB["AWV PVC · agent-b-workspace"]
+    SDK["业务后端 · E2B SDK"] -->|"创建和释放"| API["生命周期适配服务"]
+    API -->|"授权后领取"| M["OpenKruise Manager"]
+    M --> Pool["一个 SandboxSet · 预热池"]
+    Pool --> A["Cube A · /workspace"]
+    Pool --> B["Cube B · /workspace"]
+    API -->|"按实际节点选挂载组件"| Ops["节点挂载管理"]
+    Ops -->|"AWV 或 CFS 子目录"| A
+    Ops -->|"AWV 或 CFS 子目录"| B
+    SDK -->|"命令和文件"| G["OpenKruise Gateway"]
+    G --> A
+    G --> B
 ```
 
-## 准备环境
+AWV 适配服务部署在集群内。CFS 实验在管理员本机运行适配服务。两种方式都先向 Manager 领取 Cube，再核对 Guest 内的挂载，最后才向调用者返回沙箱。测试使用 ClusterIP 和回环端口转发。
 
-- Kubernetes 1.29 或以上，支持原生 Sidecar，具备 `cube` RuntimeClass；至少两个带 `agc.cloud.tencent.com/cube-ready=true` 标签的 Ready AMD64 Cube 节点，目标节点的 AWV CSI Pod 均须 Ready。
-- 已有 AWV StorageClass，默认 `awv-btrfs`。示例申请两个 1 GiB RWO PVC。执行账号需要读取节点、PV 和 `kube-system` 中的 AWV CSI 节点日志。
-- 一套尚未安装 OpenKruise Agents 的验证集群。安装会创建集群级 CRD、Webhook 和 RBAC，请使用有对应权限的 kubeconfig。
-- 本机有 `kubectl`、Helm 3、Python 3.10+、`uv` 和 Make。集群可拉取 Docker Hub 上固定摘要的镜像，或使用下文镜像配置。
+## 业务方如何接入
 
-### 镜像拉取
-
-Docker Hub 拉取正常时可以直接部署。镜像拉取超时时，将同一 AMD64 镜像复制到 AGC 可达的私有仓库。这里的 `IMAGE_MIRROR` 是含仓库命名空间的前缀。
-
-```sh
-export IMAGE_MIRROR='YOUR_REGISTRY/YOUR_NAMESPACE'
-crane copy \
-  docker.io/openkruise/sandbox-manager@sha256:343901e4cd25a6b7dfff05d2083af26b0f498f543b79fab58047b3054a748187 \
-  "$IMAGE_MIRROR/sandbox-manager:v0.6.0"
-crane copy \
-  docker.io/openkruise/sandbox-gateway@sha256:6f44dc4d5bcd606b4f8989a5bb9133ed066fe46d47ba84f15558db033de4bfa9 \
-  "$IMAGE_MIRROR/sandbox-gateway:v0.6.0"
-crane copy \
-  docker.io/openkruise/agent-runtime@sha256:7d9a1475dd6a9c03b356bc9fe52b0984371d78feaa68f4c562adc14d585b21e9 \
-  "$IMAGE_MIRROR/agent-runtime:v0.3.0"
-export IMAGE_PULL_CONFIG='/path/to/pull-only-docker-config.json'
-```
-
-### 部署
-
-从 Cookbook 仓库根目录运行。设置 `NAMESPACE` 可更改全新验证命名空间。
-
-```sh
-export NAMESPACE=agc-openkruise-e2b
-make example-setup EXAMPLE=openkruise-agents-on-agc
-```
-
-安装脚本校验两份 Chart 的 SHA-256，先部署 Controller，再部署 Manager 和 Gateway。v0.6.0 Chart 的 Controller 在自定义命名空间需要指定 Webhook 证书所在命名空间、选主命名空间和 Controller 服务账号身份。脚本会同步这三项，并过滤 Manager Chart 的 Ingress。SDK 依赖在本机按版本锁定并打包，验证客户端启动后由脚本通过 `kubectl exec` 送入客户端 Pod。
-
-## E2B 业务接入
-
-### 业务方使用原版 SDK
-
-业务后端从集群管理员处拿到以下连接信息。运行位置决定使用集群内还是集群外地址，两种入口的 SDK 参数相同。
-
-| 配置 | 用途 |
-| --- | --- |
-| `E2B_API_URL` | Manager 的完整 URL，用于创建、重连和销毁沙箱。 |
-| `E2B_SANDBOX_URL` | Gateway 的完整 URL，用于 `commands.run` 和文件读写。 |
-| `E2B_API_KEY` | 管理员为业务租户签发的 Key，通过业务侧的 Secret 注入。SDK 自动处理各沙箱的 envd 访问令牌。 |
-| `E2B_TEMPLATE` | 下方脚本读取的模板 ID，由管理员提供。带盘模板已绑定对应的 AWV，并挂载到 `/workspace`。 |
-
-用 `python -m pip install 'e2b==2.50.0'` 安装 SDK。将表中的值配置到业务进程环境变量中，然后运行以下带盘示例。业务后端应先取得工作区写入权，再创建沙箱。有旧实例时，先等它完成解挂。
+向管理员领取两个完整 URL、业务 Key、模板名和获准使用的工作区。以下代码在已配置连接信息的业务后端运行。安装 `e2b==2.50.0`，通过密钥管理服务注入环境变量。选择一种存储方式运行，先看默认的独立 AWV。
 
 ```python
 import os
-
 from e2b import Sandbox
 
+connection = dict(
+    api_url=os.environ["E2B_API_URL"],
+    sandbox_url=os.environ["E2B_SANDBOX_URL"],
+    api_key=os.environ["E2B_API_KEY"],
+    timeout=600,
+    request_timeout=105,
+)
 sandbox = Sandbox.create(
-    template=os.environ["E2B_TEMPLATE"],
-    timeout=300,
-    request_timeout=90,
-    metadata={"e2b.agents.kruise.io/create-on-no-stock": "true"},
+    template="awv-pool",
+    volume_mounts={"/workspace": os.environ["E2B_WORKSPACE_PVC"]},
+    **connection,
 )
 try:
-    sandbox.files.write("/workspace/e2b-input.txt", "hello AGC\n")
-    sandbox.commands.run("cp e2b-input.txt e2b-result.txt", cwd="/workspace")
-    print(sandbox.files.read("/workspace/e2b-result.txt").strip())
+    result = sandbox.commands.run(
+        "cd /workspace && echo hello >> history.txt && tail -n 2 history.txt"
+    )
+    print(result.stdout)
 finally:
     sandbox.kill()
 ```
 
-预期输出 `hello AGC`。带盘模板的预热副本数为 0，示例通过 `create-on-no-stock` 按需创建。如果管理员提供的是通用预热模板，使用该模板 ID，省略这项 `metadata`，并将文件路径和工作目录改为 `/tmp` 下的对应位置。沙箱仍在运行时，可用 `Sandbox.connect(sandbox_id)` 接回它。沙箱已经销毁时，等 AWV 解挂完成，再使用该工作区的模板创建沙箱。
+等写入任务退出后再调用 `kill()`。使用同一个 PVC 再执行一次，应看见两行 `hello`。业务代码无需拼接子目录或自行向 COS 上传文件。
 
-### 集群管理员准备并交付连接信息
+使用 CFS 时，改用下面的创建调用，保留上面的 `connection` 和 `try/finally`。适配服务只接受当前 Key 对应的目录。业务后端需先验证用户对 Agent 的权限。
 
-1. **准备工作区和模板。** 在业务租户的命名空间创建 SandboxSet，带盘任务在模板里绑定该 Agent 的 PVC，并在 `/workspace` 提供可写挂载。示例的 `make example-run` 会为实测创建这些模板。部署后可用 `kubectl -n "$NAMESPACE" get svc sandbox-manager sandbox-gateway` 确认入口，用 `kubectl -n "$NAMESPACE" get sandboxset` 核对模板名。
-2. **提供业务运行位置能访问的两个 URL。** 集群内测试使用下表的 ClusterIP Service。本示例已在集群内验证这条路径。
+```python
+import json
 
-   | 业务运行位置 | `E2B_API_URL` | `E2B_SANDBOX_URL` |
-   | --- | --- | --- |
-   | 同一集群，示例命名空间为 `agc-openkruise-e2b` | `http://sandbox-manager.agc-openkruise-e2b.svc.cluster.local:8080` | `http://sandbox-gateway.agc-openkruise-e2b.svc.cluster.local:7788` |
-   | 集群外，独立配置 HTTPS 接入 | `https://api.e2b.example.com` 路由到 Manager `8080` | `https://gateway.e2b.example.com` 路由到 Gateway `7788` |
+sandbox = Sandbox.create(
+    template="workspace-pool",
+    metadata={"x-mounts": json.dumps([
+        {"name": "workspace", "subPath": "agent-a"}
+    ])},
+    **connection,
+)
+```
 
-   集群外采用上游的双 URL 接法时，为两个主机名配置业务网络可解析的 DNS、到各自 Service 的路由和覆盖两个主机名的 TLS 证书。给 Manager 保留 `api.e2b.example.com` 的 HTTP `Host`，让它默认推导域名后缀。Gateway 入口保留 SDK 的沙箱路由头和认证头。Chart 的 `e2b.domain` 用于生成自带 Ingress 的主机名，本示例的安装脚本会过滤该 Ingress，集群外入口由管理员单独配置。参见 [OpenKruise E2B 双 URL 接入](https://openkruise.io/kruiseagents/user-manuals/e2b-client#3-external-access-using-e2b-url-parameters)。
-3. **签发并交付租户 Key。** 管理员在 `X-API-KEY` 请求头中传入管理员 Key，调用 Manager 的 `POST /api-keys`，例如提交 `{"name":"orders-backend","teamName":"agc-openkruise-e2b"}`。将 `teamName` 指向已存在的业务命名空间，通过 Secret 渠道交付响应中的 `key`。给业务方的交接清单包括两个完整 URL、租户 Key、可用模板 ID 和工作目录。最后从业务实际运行的位置，用租户 Key 验证一次创建、执行命令、读回文件和销毁。参见 [OpenKruise API Key 与团队](https://openkruise.io/kruiseagents/user-manuals/api-keys-and-teams#create-api-key)。
+## 管理员如何部署和交付
+
+1. 使用尚未安装 OpenKruise Agents 的专用测试集群。准备两个 Ready AMD64 Cube 节点，节点名须与 `kubernetes.io/hostname` 一致。需要 Kubernetes 1.29+、原生 Sidecar、`cube` RuntimeClass、CRD、Webhook、RBAC、PV、挂载及 Pod exec 管理权限。默认方案还需要AWV CSI 控制器和两个节点的 CSI 组件就绪和 `awv-btrfs` 存储类。
+2. 本机准备 Bash、kubectl、Helm 3、Make、Python 3.10+、uv、jq、curl、shasum 和 Go 1.23+。集群须能拉取固定摘要的镜像。[镜像源配置](static-awv/README_zh.md#镜像拉取)适用于公共组件。可用 `CONTROLLER_OVERRIDES` 和 `MANAGER_OVERRIDES` 指定额外的 Helm values 文件。
+3. 在仓库根目录运行以下命令。先确认当前上下文，再将两个示例节点名替换为实际值。每种模式使用独立的新环境。
+
+```bash
+export KUBE_CONTEXT="$(kubectl config current-context)"
+export NAMESPACE=agc-openkruise-e2b
+export AWV_NODE='<source-node>'
+export AWV_TARGET_NODE='<target-node>'
+kubectl get nodes -L kubernetes.io/hostname,agc.cloud.tencent.com/cube-ready
+kubectl get runtimeclass cube
+kubectl get sc
+make example-setup EXAMPLE=openkruise-agents-on-agc
+make example-run EXAMPLE=openkruise-agents-on-agc
+```
+
+`setup` 校验 Chart 摘要，部署 Controller、Manager、Gateway，过滤内置公网 Ingress。`run` 会创建测试盘和预热池，执行领取、跨节点重领、回读。它会调整这个测试池的空闲副本位置。只运行到可交付状态或分步排查，见[管理员手册](dynamic-awv/runbook.md)。若选 CFS，用 [CFS 命令](cfs-subpath/README_zh.md)替换最后一步。
+
+| 交付项 | AWV 集群内示例（将 NS 换成命名空间） | 外部业务网络示意 |
+| --- | --- | --- |
+| `E2B_API_URL` | `http://awv-e2b.NS.svc:8081` | `https://api.e2b.example.com` → 适配服务 |
+| `E2B_SANDBOX_URL` | `http://sandbox-gateway.NS.svc:7788` | `https://gateway.e2b.example.com` → Gateway |
+| Key 与工作区 | 业务 Key、`awv-pool`、`awv-a` 或 `awv-b` | 使用密钥管理服务私下交付 |
+
+管理员在内部 Manager 的 `POST /api-keys` 用管理员 Key 签发业务 Key，`teamName` 指向已存在的业务命名空间。脚本将业务 Key 的摘要与获准 PVC 或目录绑定，详见[签发脚本](dynamic-awv/create_validation_keys.py)。管理员 Key 只留在管理侧。保留 Manager 的访问限制，避免绕过工作区授权。验证用 Key 和证据保存在示例目录的 `.local/$NAMESPACE/`，不要提交。
+
+外部域名仅示意。管理员需另行配置 DNS、TLS、路由和访问控制，保留 SDK 路由头和认证头，并从业务网络复测。CFS 适配服务仅监听本机，实验结束即停止，不能直接作为外部入口。[上游双 URL 指南](https://openkruise.io/kruiseagents/user-manuals/e2b-client#3-external-access-using-e2b-url-parameters)
+
+本例只预登记 A、B 两个 Agent，使用新建测试盘模拟已有工作区。接入更多 Agent 时，需把示例中的固定盘名、目录白名单和 RBAC 授权替换成可信的租户与工作区登记服务。不要让客户端根据任意路径选盘。模板数量按运行环境划分，预热副本按并发量配置，独立工作盘数量按需持久化的 Agent 数量配置。
+
+## 工作区生命周期
+
+| 阶段 | 沙箱与存储操作 |
+| --- | --- |
+| 创建 Agent | 单独创建 PVC，保存租户、Agent ID、命名空间和 PVC 的映射。让 PVC 独立于临时沙箱 |
+| 领取 | 校验归属、登记单写权限，领取预热 Cube。节点 CSI 使用原 PV 的真实卷标识挂盘，验证挂载后交付 |
+| 运行 | 将文件和任务进度写入 `/workspace`。AWV 利用本地块缓存，由 COS 承接远端持久化 |
+| 停止 | 停写，正常解挂 Guest 和节点卷。确认 PV 为 `RemoteReady` 且原节点归属为空，再交还写入权。单次写入完成不代表已经提交到 COS |
+| 再次领取 | 同一个模板和 PVC，新 Cube 读回上次文件。进程内存和未保存的会话状态不会随工作盘重建 |
+| 永久删除 | 先备份，核对 PV 实际回收策略。日常回收沙箱保留原 PVC 和绑定的 PV，避免删除其命名空间 |
 
 ## 运行和验收
 
-```sh
-make example-run EXAMPLE=openkruise-agents-on-agc
-kubectl -n "$NAMESPACE" get sandboxset,sandbox,pod,pvc
-```
-
-如果集群的 AWV StorageClass 名称不同，设置 `AWV_STORAGE_CLASS`。每次验证用一个干净命名空间。
-
-脚本先确认冷启动模板中没有运行的 Pod，预热模板中已有一个可领取的 Cube。SDK 上传两份不同的 CSV，在两个沙箱里分别调用 `commands.run`，再通过文件 API 取回 `result.json`。
-
-| 验收项 | 成功条件 |
-| --- | --- |
-| 冷启动与回连 | 冷启动 Cube 返回 `{"paid": 50}`。重连后仍能读到原结果。 |
-| 预热池与隔离 | 预热 Cube 返回 `{"paid": 7}`。领取前后 Pod UID 和主容器 ID 一致，池子补回另一个 Ready Cube。两个沙箱的同路径文件保持独立。 |
-| 鉴权与回收 | 错误管理 Key 和另一个沙箱的文件令牌均被拒绝。主动销毁与约定超时都能回收 Sandbox 和 Pod。 |
-
-### 双 Agent 并发、隔离和跨节点接续
-
-| 验收项 | 成功条件 |
-| --- | --- |
-| 双盘与并发读写 | 两个 Pod 分别挂载不同的 AWV PVC、PV 和卷标识。SDK 客户端的两组读写操作在时间上有重叠，同时使用 `/workspace/result.json`。A 的结果为 `{"paid": 50}`，B 的结果为 `{"paid": 7}`。 |
-| 交叉读取 | 两边都能读取自己的标记，在自己的挂载目录中看不到对方的标记。拿任一方的 envd 文件令牌读取另一方沙箱中的文件，Gateway 返回 HTTP 401 或 403。A 重建后再验一次。 |
-| A 换节点 | SDK 销毁 A，脚本确认旧 Sandbox 和 Pod 消失，并等到匹配原 Pod UID 和卷标识的 `node_unpublish_done`。新节点挂回同一块 AWV，读回原文件并核对 SHA-256。追加一笔已支付订单后得到 `{"paid": 65}`。 |
-| B 继续写入 | 分别在 A 停止前、旧实例解挂后且新实例创建前、申请新实例阶段、A 恢复后，通过 SDK 让 B 写入并读回进度。B 的 Sandbox、Pod UID 和主容器 ID 保持一致。 |
-
-默认记录写入示例目录的 `.local/$NAMESPACE/validation.json`。工作区保存文件，新沙箱启动新进程。Code Interpreter `run_code`、VM 暂停恢复、节点突发故障和公网 HTTPS 均未纳入本次测试。
+本轮原版 SDK 实测，A 重领前后模板 UID、PVC UID、PV UID 和卷标识一致，节点及 Pod 改变。A 从 41 续写到 42。B 在交接期间写入 **54 条**，全程 59 条重新挂载后逐行一致。该实验主动调整空闲副本，未模拟节点故障。参见[证据与时间窗口](validation.md)。
 
 ## 排障
 
-| 现象 | 检查方法 |
-| --- | --- |
-| Controller 就绪超时 | 查 Controller 日志。若在 `sandbox-system` 请求 Webhook Secret，检查部署脚本为自定义命名空间写入的 `POD_NAMESPACE`、选主参数和服务账号身份。 |
-| Gateway 或预热 Cube 无法就绪 | 查 Pod 事件、镜像拉取和 envd 端口 `49983`；预热 Pod 须运行在带 Cube 标签的节点。 |
-| 创建成功，命令或文件失败 | 确认 `api_url` 指向 Manager 的 `8080`，`sandbox_url` 指向 Gateway 的 `7788`。从 SDK 获取的 envd 令牌须属于目标沙箱。 |
-| 工作区已挂载，但命令无法写入 | 检查卷权限和 envd 执行用户的 UID/GID。示例设置 `fsGroup: 1000`。 |
-| 等不到 AWV 解挂 | 查看旧节点的 CSI 日志和卷状态。确认旧写入者已退出且对应卷已安全解挂之前，保留 Lease 和 PVC。 |
+- **PVC 持续 Pending**　先检查 `kubectl -n "$NAMESPACE" describe pvc awv-a` 和 AWV CSI 控制器就绪状态。若供卷事件显示 `CreateVolume` 超时，需等存储服务恢复。此时尚未进入 SDK 领取阶段。
+- **403 或 409**　核对 Key 与工作区映射。若卷正在使用或释放，先查原写入方、挂载和登记状态，不要手工清掉登记强行挂盘。
+- **等待预热超时**　检查两个节点的镜像、磁盘压力和 SandboxSet 的可用副本，确认指定的两个节点都有对应管理 Pod。
+- **挂载或交接失败**　检查适配服务日志、Guest 挂载、AWV CSI 日志和 PV 注解。保留管理组件、PVC 和写入登记，按[管理员手册](dynamic-awv/runbook.md)处理。
 
 ## 清理
 
-以下命令用于这次独立验证。先确认命名空间归属，再回收模板和测试环境。
+先停止写入和释放沙箱。确认不再使用这些测试数据后，按 [AWV 清理顺序](dynamic-awv/runbook.md#cleanup)或 [CFS 清理顺序](cfs-subpath/README_zh.md#清理)回收。删除命名空间会连带删除 PVC。PV 使用 `Delete` 时可能回收后端卷，`Retain` 时需要管理员另行处理。
 
-```sh
-kubectl -n "$NAMESPACE" delete sandboxset "$NAMESPACE-cold" "$NAMESPACE-warm" \
-  "$NAMESPACE-workspace-a" "$NAMESPACE-workspace-b" "$NAMESPACE-workspace-a-resume" --ignore-not-found
-kubectl -n "$NAMESPACE" delete sandboxes.agents.kruise.io --all --ignore-not-found
-kubectl -n "$NAMESPACE" delete pod e2b-sdk-client --ignore-not-found
-helm uninstall agents-sandbox-manager -n "$NAMESPACE" --wait
-helm uninstall agents-sandbox-controller -n "$NAMESPACE" --wait
-kubectl -n "$NAMESPACE" get pods
-```
-
-确认工作区写入者全部退出且 AWV 完成解挂后，再删除命名空间。该操作会删除 PVC。StorageClass 的回收策略为 `Delete` 时，底层卷随之回收。需要保留工作区时，保留它的命名空间和 PVC。
-
-```sh
-kubectl delete namespace "$NAMESPACE"
-```
-
-卸载 Helm 后会保留 Controller 的 CRD 和 Manager 标记保留的策略 CRD。确认 `agents.kruise.io` 没有其他使用者，且无残余对象后，方可删除本次创建的 CRD。再按需回收独立镜像仓库与本机临时凭据。
-
-参考 [OpenKruise Agents v0.6.0](https://github.com/openkruise/agents/releases/tag/v0.6.0)、[安装文档](https://openkruise.io/kruiseagents/installation) 和 [E2B 接入文档](https://openkruise.io/kruiseagents/user-manuals/e2b-client)。
+参考 [AGC 工作区](https://cloud.tencent.com/document/product/1814/139243) · [OpenKruise Agents v0.6.0](https://github.com/openkruise/agents/releases/tag/v0.6.0) · [E2B API Key](https://openkruise.io/kruiseagents/user-manuals/api-keys-and-teams#create-api-key)

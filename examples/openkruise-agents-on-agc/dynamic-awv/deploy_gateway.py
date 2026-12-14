@@ -5,7 +5,7 @@ import json
 import subprocess
 import sys
 
-from settings import NAMESPACE as NS, PYTHON_IMAGE, kubectl_args, selected_node
+from settings import NAMESPACE as NS, PYTHON_IMAGE, kubectl_args, selected_node, target_node
 NAME = "awv-e2b"
 RBAC = "rbac.authorization.k8s.io/v1"
 KUBE = kubectl_args()
@@ -59,6 +59,7 @@ manifest = [
             "env": [
                 {"name": "AWV_NAMESPACE", "value": NS},
                 {"name": "AWV_NODE", "value": selected_node()},
+                {"name": "AWV_TARGET_NODE", "value": target_node()},
                 {"name": "E2B_UPSTREAM", "value": "http://sandbox-manager:8080"},
                 {"name": "BIND", "value": "0.0.0.0"},
                 {"name": "PORT", "value": "8081"},

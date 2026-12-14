@@ -29,7 +29,7 @@ PY
 layer="$(mktemp -d "$state/.sdk.XXXXXX")"
 mkdir -p "$layer/opt/sdk"
 uv pip install --system-certs --target "$layer/opt/sdk" --python-version 3.12 \
-    --python-platform x86_64-manylinux_2_28 --only-binary :all: -r "$here/requirements-sdk.txt"
+    --python-platform x86_64-manylinux_2_28 --only-binary :all: -r "$here/../requirements-sdk.txt"
 python3 - "$layer" "$state/client-layer.tar.gz" <<'PY'
 from pathlib import Path
 import shutil

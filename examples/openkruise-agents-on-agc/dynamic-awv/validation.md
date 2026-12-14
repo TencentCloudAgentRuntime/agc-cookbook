@@ -1,5 +1,9 @@
 # Dynamic AWV validation record
 
+For the 2026-12-14 two-node handoff, see the [recorded timeline](../validation.md) and [sanitized samples](../evidence.json). The video uses the cross-node run. The earlier fault injection below used a separate, single-node run.
+
+## Historical single-node experiment
+
 Observed on 2026-12-11 in an isolated AGC test namespace. The run used OpenKruise Agents v0.6.0, agent-runtime v0.3.0, E2B Python SDK 2.50.0, AWV CSI 0.0.16, and two existing 1 GiB RWO AWVs. Both Cubes ran on one AMD64 node.
 
 | Check | Observed result |

@@ -24,3 +24,10 @@ def kubectl_args():
     if os.environ.get("KUBE_CONTEXT"):
         args.extend(["--context", os.environ["KUBE_CONTEXT"]])
     return [*args, "-n", NAMESPACE]
+
+
+def target_node():
+    node = os.environ.get("AWV_TARGET_NODE")
+    if not node or node == selected_node():
+        raise SystemExit("Set AWV_TARGET_NODE to a different Cube node name")
+    return node
