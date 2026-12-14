@@ -1,0 +1,90 @@
+{
+  "date": "2026-12-14",
+  "platform": "AGC / Cube / amd64",
+  "e2b_python": "2.50.0",
+  "openkruise": "v0.6.0 Cube-adapted control plane",
+  "add_on": "CFS 1.1.15",
+  "node_driver": "com.tencent.cloud.csi.cfs v2.0.16",
+  "registered_nodes": 6,
+  "storage": "Tencent Cloud CFS Standard NFSv4, one existing RWX CSI PV/PVC",
+  "scope": "Two trusted loopback clients using one existing key, no tenant security claim",
+  "permissions": {
+    "root_squash_control": {
+      "pvc_uid_0": "denied",
+      "pvc_uid_1000": "read",
+      "cube_uid_0": "denied",
+      "cube_uid_1000": "denied",
+      "failed_claim_withheld": true
+    },
+    "successful_pair": "Two existing no_root_squash lab nodes, unchanged permission group"
+  },
+  "first_pass": {
+    "agents": {
+      "a": {
+        "same_warm_pod_and_container": true,
+        "restarts": 0,
+        "uid_fingerprint": "324be72f052d",
+        "directory": "agent-a",
+        "records": 24,
+        "readback_sha256": "384b36c20edcb077d6a755dc98ffd96e3e1903311ecf760a7bd5857cee723c5c"
+      },
+      "b": {
+        "same_warm_pod_and_container": true,
+        "restarts": 0,
+        "uid_fingerprint": "46d31aab0098",
+        "directory": "agent-b",
+        "records": 24,
+        "readback_sha256": "bcb7db50ab958a0819f630491379f36d02db00e568c4583f85e50687b08c4ddf"
+      }
+    },
+    "distinct_nodes": true,
+    "wrong_directory_or_path_rejected_403": 5,
+    "duplicate_rejected_409": true,
+    "release_order": [
+      "guest_unmount",
+      "node_unpublish",
+      "manager_release"
+    ],
+    "b_fsync_total": 200,
+    "b_samples_during_a_kill": 47,
+    "b_samples_during_a_node_client_call": 13,
+    "b_samples_after_a_kill": 152,
+    "independent_read_only_pvc_verified": true,
+    "active_leases_after_release": 0
+  },
+  "cookbook_replay": {
+    "agents": {
+      "a": {
+        "same_warm_pod_and_container": true,
+        "restarts": 0,
+        "uid_fingerprint": "29ce259c486a",
+        "directory": "agent-a",
+        "records": 24,
+        "readback_sha256": "8c5f2f5f0f3249d6d81d20e35d3cf7cbc6c4a2771895ea76a3e5242d1679683e"
+      },
+      "b": {
+        "same_warm_pod_and_container": true,
+        "restarts": 0,
+        "uid_fingerprint": "676084b0d146",
+        "directory": "agent-b",
+        "records": 24,
+        "readback_sha256": "ea282c863b670dd5d56c8c70b821f75e3ff8b1f426f60007bd502905157c682e"
+      }
+    },
+    "distinct_nodes": true,
+    "wrong_directory_or_path_rejected_403": 5,
+    "duplicate_rejected_409": true,
+    "release_order": [
+      "guest_unmount",
+      "node_unpublish",
+      "manager_release"
+    ],
+    "b_fsync_total": 200,
+    "b_samples_during_a_kill": 44,
+    "b_samples_during_a_node_client_call": 11,
+    "b_samples_after_a_kill": 155,
+    "independent_read_only_pvc_verified": true,
+    "active_leases_after_release": 0
+  },
+  "replenished_ready_replicas": 2
+}

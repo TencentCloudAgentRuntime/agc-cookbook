@@ -4,6 +4,25 @@
 
 2026-12-14 · AGC Singapore · Kubernetes 1.34.1 · two AMD64 Cube nodes · OpenKruise Agents 0.6.0 · agent-runtime 0.3.0 · E2B Python 2.50.0 · AWV CSI 0.0.16 · CFS Standard NFS 4.0
 
+## 推荐 · 节点级 CFS-CSI · Recommended node-level CFS CSI
+
+[六步教程](cfs-node/README_zh.md) · [Guide](cfs-node/README.md) · [实测记录 / Evidence](cfs-node/validation.json)
+
+AGC 托管 CFS 组件 1.1.15，节点插件 v2.0.16，6/6 就绪。原版 E2B SDK 通过本机适配器领取不同节点上的两个预热 Cube。两轮均复用了原 Pod UID 和容器 ID，目录标记正确，释放后独立 PVC 逐条回读一致。
+
+| 验收项 / Check | 首次通过 / First pass | 脚本复跑 / Replay |
+| --- | ---: | ---: |
+| 各 Agent 并发写入 / Concurrent records per Agent | 24 | 24 |
+| A 调用 `kill()` 期间 B 的写入 / B during A’s release | 47 | 44 |
+| B 后续写入测试总数 / B writer total | 200 | 200 |
+| 剩余租约 / Remaining leases | 0 | 0 |
+
+The unmodified SDK used a local adapter, two warm Cubes on different nodes and one existing test key. Both runs retained Pod and container identities and passed independent readback. The release window includes client overhead. Tenant isolation was outside the test.
+
+首次选中的一个节点匹配 `root_squash`，驱动发布成功后 Cube 无法读取目录标记，适配器拒绝交付。未调整权限组，两轮通过均使用另外一组权限匹配的节点。
+
+On one initial node with `root_squash`, the adapter withheld the Cube after a successful publish because it could not read the marker. Both successful runs used nodes with existing compatible rules. No CFS permission changes were made.
+
 ## 独立 AWV · Independent volumes
 
 同一个 `awv-pool`，两块已预写标记的 1 GiB RWO AWV。A、B 的 Pod UID 和容器 ID 均匹配领取前的 Ready 副本。A 使用 B 的 PVC 返回 403，重复领取正在使用的 A 盘返回 409。业务方只传模板和自己的 PVC。适配服务校验归属，完成 CSI 发布并检查 Guest 挂载后才交付。
@@ -23,7 +42,7 @@ The controller kept the same SandboxSet UID. The verifier drained **idle** stock
 
 Each run used fresh ordinary PVC mounts for readback. This tests application files across a controlled handoff. Process restoration, native pause/resume and node failure were outside the experiment. Each timestamp precedes an append followed by flush and fsync. Comparisons rely on synchronized clocks. The samples establish overlap and readback, without latency or uninterrupted-service guarantees.
 
-## 腾讯云 CFS-CSI · Tencent Cloud CFS CSI
+## Cube 内 CFS-CSI · In-Cube CFS CSI
 
 [六步教程](cfs-csi/README_zh.md) · [Guide](cfs-csi/README.md) · [脱敏结果 / Evidence](cfs-csi/validation.json)
 
@@ -39,9 +58,9 @@ Each node broker bound only the assigned directory. During A’s 9.19 s SDK rele
 
 ## 复跑范围 · Repeat run
 
-以上 AWV 数据来自分步执行 `lab.sh deploy` 和 `lab.sh verify` 的成功记录，CFS 数据来自 `MODE=cfs-subpath` 的完整运行。随后在新命名空间复跑默认 Make 命令，控制面安装成功，但 AWV CSI 控制器就绪副本数降到 0，`CreateVolume` 多次返回 `DeadlineExceeded`。两个新 PVC 都未绑定，未进入第二轮 SDK 领取。该次复跑未计入成功结果。
+以上 AWV 数据来自分步执行 `lab.sh deploy` 和 `lab.sh verify` 的成功记录，视频中的 CFS 本机适配数据来自 `MODE=cfs-subpath` 的完整运行。随后在新命名空间复跑默认 Make 命令，控制面安装成功，但 AWV CSI 控制器就绪副本数降到 0，`CreateVolume` 多次返回 `DeadlineExceeded`。两个新 PVC 都未绑定，未进入第二轮 SDK 领取。该次复跑未计入成功结果。
 
-The successful AWV run used the two lab phases separately. The CFS run used the packaged Make command. During an additional clean default Make run, installation succeeded but the AWV CSI controller had zero ready replicas. Repeated volume creation timeouts left both claims pending before any SDK calls. This repeat is excluded from the successful measurements.
+The successful AWV run used the two lab phases separately. The local bind mount run used the packaged Make command. During an additional clean default Make run, installation succeeded but the AWV CSI controller had zero ready replicas. Repeated volume creation timeouts left both claims pending before any SDK calls. This repeat is excluded from the successful measurements.
 
 ## 复核 · Recheck
 

@@ -1,6 +1,6 @@
-# Mount a Tencent Cloud CFS directory when claiming an OpenKruise sandbox on AGC
+# Alternative · Claim through Manager with CFS CSI inside each Cube
 
-[简体中文](README_zh.md) · [Main guide](../README.md) · [CSI injection template](cfs-csi.template.json) · [SandboxSet](sandboxset.yaml) · [Recorded evidence](validation.json)
+[简体中文](README_zh.md) · [Main guide](../README.md) · [CSI injection template](cfs-csi.template.json) · [SandboxSet](sandboxset.yaml) · [Recorded evidence](validation.json) · [Recommended · node-level CFS CSI](../cfs-node/README.md)
 
 Two Agents share one SandboxSet and one Tencent Cloud File Storage (CFS) filesystem. The backend selects `agent-a` or `agent-b` at claim time. Both applications use `/workspace`. Files survive sandbox release.
 
@@ -19,7 +19,7 @@ flowchart LR
   G --> B
 ```
 
-**Where CSI runs.** The [bridge](bridge.go) launches Tencent Cloud's `csi-tencentcloud-cfs` v2.0.6 Node service in the `cfs-node` container inside each Cube. This path does not require a cluster-wide CFS `CSIDriver` registration. The test did not cover kubelet calling a node DaemonSet.
+**Where CSI runs.** The [bridge](bridge.go) launches Tencent Cloud's `csi-tencentcloud-cfs` v2.0.6 Node service in the `cfs-node` container inside each Cube. This path does not require a cluster-wide CFS `CSIDriver` registration. For the managed DaemonSet see [node CFS CSI](../cfs-node/README.md).
 
 | Stage | How storage is accessed |
 | --- | --- |

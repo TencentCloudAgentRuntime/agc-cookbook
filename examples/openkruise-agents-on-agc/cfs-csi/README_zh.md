@@ -1,6 +1,6 @@
-# OpenKruise Agents 在 AGC 上按需挂载腾讯云 CFS 子目录
+# 备选方案 · 在 Cube 内运行 CFS-CSI，直接通过 Manager 领取沙箱
 
-[English](README.md) · [主教程](../README_zh.md) · [注入模板](cfs-csi.template.json) · [SandboxSet](sandboxset.yaml) · [实测结果](validation.json)
+[English](README.md) · [主教程](../README_zh.md) · [注入模板](cfs-csi.template.json) · [SandboxSet](sandboxset.yaml) · [实测结果](validation.json) · [推荐 · 节点级 CFS-CSI](../cfs-node/README_zh.md)
 
 **目标**　两个 Agent 共用一个 SandboxSet 和一套腾讯云文件存储 CFS。领取时，业务后端传入 `agent-a` 或 `agent-b`。沙箱内始终读写 `/workspace`，释放沙箱后文件仍保留在对应目录。
 
@@ -19,7 +19,7 @@ flowchart LR
   G --> B
 ```
 
-**CFS-CSI 在哪里运行？** 本例使用腾讯云官方 `csi-tencentcloud-cfs` v2.0.6。每个 Cube 的 `cfs-node` 容器都运行一个 CSI Node 服务，由 [bridge.go](bridge.go) 启动和调用。集群无需为这条路径预先注册 CFS `CSIDriver`。本次未验证 kubelet 调用节点级 CFS DaemonSet 的挂载方式。
+**CFS-CSI 在哪里运行？** 本例使用腾讯云官方 `csi-tencentcloud-cfs` v2.0.6。每个 Cube 的 `cfs-node` 容器都运行一个 CSI Node 服务，由 [bridge.go](bridge.go) 启动和调用。集群无需为这条路径预先注册 CFS `CSIDriver`。复用 AGC 托管驱动请看[节点级 CFS-CSI](../cfs-node/README_zh.md)。
 
 | 阶段 | 访问腾讯云 CFS 的方式 |
 | --- | --- |
