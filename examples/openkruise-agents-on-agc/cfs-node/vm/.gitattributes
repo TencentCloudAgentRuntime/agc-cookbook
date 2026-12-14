@@ -1,0 +1,2 @@
+# A unified diff uses a space before unchanged Go indentation.
+*.patch whitespace=-space-before-tab

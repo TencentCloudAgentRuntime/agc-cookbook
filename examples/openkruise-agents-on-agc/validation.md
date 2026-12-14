@@ -47,9 +47,17 @@ The first two runs timestamped writes before submission. The first sampled every
 
 [中文](cfs-node/ha/README_zh.md) · [English](cfs-node/ha/README.md) · [Results](cfs-node/ha/evidence.json)
 
-同一目录在两个副本间仅一个领取成功。删除完成领取的 Manager Pod 后，另一副本通过原 ID 接管并安全释放。30 秒到期的沙箱由 Manager 回收，再次领取读回原文件。单独的跨节点 VM 恢复测试保留了原进程与内存，动态 CFS 重挂未通过，未交付空目录。
+同一目录在两个副本间仅一个领取成功。删除完成领取的 Manager Pod 后，另一副本通过原 ID 接管并安全释放。30 秒到期的沙箱由 Manager 回收，再次领取读回原文件。早期 `emptyDir` 对照组中，跨节点恢复保留了进程与内存，但 CFS 重挂不可见，Manager 拒绝交付。
 
-One replica won the directory race. After deletion of that Manager Pod in a separate takeover test, its peer reconnected and released the original sandbox. A 30-second abandoned claim was reclaimed and its file survived. A separate cross-node VM test preserved memory and process state but failed CFS reattachment. Manager withheld delivery.
+One replica won the directory race. After deletion of that Manager Pod in a separate takeover test, its peer reconnected and released the original sandbox. A 30-second abandoned claim was reclaimed and its file survived. The earlier `emptyDir` control preserved memory and process state but failed CFS reattachment. Manager withheld delivery.
+
+## 动态 CFS 跨节点恢复 · Dynamic CFS across VM restore
+
+[中文步骤](cfs-node/vm/README_zh.md) · [English steps](cfs-node/vm/README.md) · [Evidence](cfs-node/vm/evidence.json)
+
+2026-12-14，在独立 CSI 空目录父卷上配置 `nosharecache`，数据卷不变。原版 E2B Python SDK 2.50.0 直连定制双 Manager 和 Controller。两次独立领取分别由 N1 恢复到 N2、由 N2 恢复到 N1。两轮均通过 `pause()` 和 `Sandbox.connect()`，原 PID、内存随机值、`/tmp` 和 CFS 文件保留，计数 41 → 42。独立 Pod 读回恢复后的写入。B 的原容器分别完成 110、113 次同步写入和回读，目录租约均释放。
+
+On 2026-12-14, only the empty CSI parent used `nosharecache`. The unmodified E2B Python SDK 2.50.0 used patched Managers and Controller. Separate warm claims passed `pause()` and `Sandbox.connect()` in opposite directions. PID, in-memory nonce, `/tmp` and CFS data survived. The counter advanced from 41 to 42. An independent reader verified post-restore writes. B completed 110 and 113 synced writes and readbacks in its original container. Both Leases were released.
 
 ## 静态 NFS 对照实验 · Separate static NFS bind mount test
 

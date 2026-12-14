@@ -1,0 +1,11 @@
+--- a/probe/main.go
++++ b/probe/main.go
+@@ -37,7 +37,7 @@
+ 	if v.Handle == "" || !regexp.MustCompile("^workspace-pool-[a-z0-9]+$").MatchString(v.PodName) || !uid.MatchString(v.PodUID) {
+ 		log.Fatal("expected the provisioned test volume handle and the warm Pod UID")
+ 	}
+-	target := "/var/lib/kubelet/pods/" + v.PodUID + "/volumes/kubernetes.io~empty-dir/cfs-host/workspace"
++	target := "/var/lib/kubelet/pods/" + v.PodUID + "/volumes/kubernetes.io~csi/pv-cfs-slot/mount/workspace"
+ 	conn, err := grpc.NewClient(socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
+ 	if err != nil {
+ 		log.Fatal(err)

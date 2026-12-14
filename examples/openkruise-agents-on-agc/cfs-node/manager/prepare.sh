@@ -16,7 +16,11 @@ k create --dry-run=server -f "$S/reader.json"
 for role in node guest;do
  openssl rand 32 | k create secret generic "cfs-direct-$role" --from-file=key=/dev/stdin
 done
-k create configmap cfs-direct-worker --from-file="$W/worker.py"
+worker="$W/worker.py"
+if test "${CFS_VM:-no}" = yes; then
+  worker="$W/../vm/worker.py"
+fi
+k create configmap cfs-direct-worker --from-file="worker.py=$worker"
 for chunk in "$S"/chunk??; do
  k create configmap "cfs-direct-${chunk##*/}" --from-file="$chunk"
 done

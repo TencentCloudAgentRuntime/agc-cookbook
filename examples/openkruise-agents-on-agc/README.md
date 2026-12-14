@@ -21,6 +21,8 @@ The [single AWV directory experiment](experiments/awv-subpath/README.md) only de
 
 The dynamic AWV example uses an **in-cluster E2B adapter** to authorize PVCs and coordinate mounting with the original E2B Python SDK 2.50.0. For separate directories on a shared filesystem, use [node-level CFS CSI](cfs-node/README.md) with a patched Manager. See also the [dual-Manager lab](cfs-node/ha/README.md).
 
+[Cross-node resume with dynamic CFS](cfs-node/vm/README.md) is an optional shared-storage lab. The original SDK pauses and resumes the same sandbox with a patched Manager, a patched Controller and a second CSI volume for an empty mount point.
+
 ## Architecture
 
 ```mermaid

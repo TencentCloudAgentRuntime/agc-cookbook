@@ -1,0 +1,35 @@
+--- a/pkg/servers/e2b/agc_cfs.go
++++ b/pkg/servers/e2b/agc_cfs.go
+@@ -66,6 +66,23 @@
+ 	if c == nil || c.Driver != "com.tencent.cloud.csi.cfs" || c.VolumeAttributes["path"] != "/" || c.VolumeAttributes["vers"] != "4" || pv.Spec.ClaimRef == nil || pv.Spec.ClaimRef.UID != pvc.UID || pvc.Spec.VolumeName != pv.Name || pvc.Status.Phase != core.ClaimBound {
+ 		return nil, fmt.Errorf("unexpected CFS binding")
+ 	}
++	var slotPV core.PersistentVolume
++	var claim core.PersistentVolumeClaim
++	if err := r.Get(ctx, client.ObjectKey{Name: "pv-cfs-slot"}, &slotPV); err != nil {
++		return nil, err
++	}
++	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: "cfs-slot"}, &claim); err != nil {
++		return nil, err
++	}
++	vol := slotPV.Spec.CSI
++	expected := os.Getenv("AGC_CFS_SLOT")
++	if vol == nil || vol.Driver != c.Driver || vol.VolumeHandle == c.VolumeHandle ||
++		vol.VolumeAttributes["host"] != c.VolumeAttributes["host"] || vol.VolumeAttributes["vers"] != "4" ||
++		!strings.HasPrefix(expected, "/agc-slot-") || strings.ContainsAny(expected[1:], "/.") || vol.VolumeAttributes["path"] != expected ||
++		slotPV.Spec.ClaimRef == nil || slotPV.Spec.ClaimRef.UID != claim.UID || claim.Spec.VolumeName != slotPV.Name ||
++		claim.Status.Phase != core.ClaimBound || claim.DeletionTimestamp != nil || slotPV.DeletionTimestamp != nil {
++		return nil, fmt.Errorf("unexpected CFS slot binding")
++	}
+ 	t := &transfer{folder: folder, handle: c.VolumeHandle, host: c.VolumeAttributes["host"]}
+ 	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &t.pod); err != nil {
+ 		return nil, err
+@@ -73,7 +90,7 @@
+ 	p := t.pod
+ 	slot := false
+ 	for _, v := range p.Spec.Volumes {
+-		if v.Name == "cfs-host" && v.EmptyDir != nil {
++		if v.Name == "cfs-host" && v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == "cfs-slot" {
+ 			slot = true
+ 		}
+ 	}

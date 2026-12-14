@@ -1,0 +1,508 @@
+--- /dev/null
++++ b/pkg/controller/sandbox/agc_vm.go
+@@ -0,0 +1,234 @@
++package sandbox
++
++import (
++	"context"
++	"fmt"
++	a "github.com/openkruise/agents/api/v1alpha1"
++	"github.com/openkruise/agents/pkg/controller/sandbox/core"
++	"github.com/openkruise/agents/pkg/utils"
++	v1 "k8s.io/api/core/v1"
++	apierrors "k8s.io/apimachinery/pkg/api/errors"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	un "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
++	"regexp"
++	"sigs.k8s.io/controller-runtime/pkg/client"
++	"strings"
++)
++
++// Isolated test namespace. Placement is selected by the lab template, never a caller-supplied node.
++func vmEnabled(b *a.Sandbox) bool {
++	if b.Namespace != "REPLACE_AGC_NAMESPACE" {
++		return false
++	}
++	if strings.HasPrefix(b.Name, "workspace-pool-") {
++		f := b.Labels["cookbook.agc.io/cfs-folder"]
++		return f == "agent-a" || f == "agent-b"
++	}
++	for _, p := range []string{"vm3-plain-same-", "vm3-plain-cross-", "vm3-awv-same-", "vm3-awv-cross-"} {
++		if strings.HasPrefix(b.Name, p) {
++			return true
++		}
++	}
++	return false
++}
++func placement(b *a.Sandbox) string {
++	if strings.Contains(b.Name, "-cross-") || strings.HasPrefix(b.Name, "workspace-pool-") {
++		return "DifferentNode"
++	}
++	return "SameNode"
++}
++func field(o *un.Unstructured, keys ...string) string {
++	v, _, _ := un.NestedString(o.Object, keys...)
++	return v
++}
++
++// Immutable operation key: a retry of the same transition can never start a second restore.
++func (r *SandboxReconciler) vmOp(ctx context.Context, b *a.Sandbox, kind string, spec map[string]any, create bool) (*un.Unstructured, error) {
++	uid := string(b.Status.PodInfo.PodUID)
++	if uid == "" || b.Status.PodInfo.NodeName == "" {
++		return nil, fmt.Errorf("missing source identity")
++	}
++	obj := &un.Unstructured{}
++	obj.SetAPIVersion("agc.cloud.tencent.com/v1alpha1")
++	obj.SetKind(kind)
++	obj.SetNamespace(b.Namespace)
++	obj.SetName("agc-" + uid)
++	err := r.vmReader.Get(ctx, client.ObjectKeyFromObject(obj), obj)
++	if apierrors.IsNotFound(err) && create {
++		obj.Object["spec"] = spec
++		obj.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: a.GroupVersion.String(), Kind: "Sandbox", Name: b.Name, UID: b.UID}})
++		return nil, client.IgnoreAlreadyExists(r.Create(ctx, obj))
++	}
++	if err != nil {
++		return nil, err
++	}
++	if len(obj.GetOwnerReferences()) != 1 || obj.GetOwnerReferences()[0].UID != b.UID || obj.GetDeletionTimestamp() != nil {
++		return nil, fmt.Errorf("foreign or deleting %s", kind)
++	}
++	if field(obj, "status", "phase") == "Failed" {
++		return nil, fmt.Errorf("%s %s failed", kind, obj.GetName())
++	}
++	return obj, nil
++}
++func (r *SandboxReconciler) vmSnap(ctx context.Context, b *a.Sandbox, create bool) (*un.Unstructured, error) {
++	uid := string(b.Status.PodInfo.PodUID)
++	obj, err := r.vmOp(ctx, b, "PodSnapshot", map[string]any{"sourcePodRef": map[string]any{"name": b.Name, "uid": uid}, "snapshotType": "VM", "mode": "Pause"}, create)
++	if err != nil || obj == nil {
++		return nil, err
++	}
++	if field(obj, "spec", "sourcePodRef", "uid") != uid || field(obj, "spec", "sourcePodRef", "name") != b.Name || field(obj, "spec", "mode") != "Pause" || field(obj, "spec", "snapshotType") != "VM" {
++		return nil, fmt.Errorf("snapshot mismatch")
++	}
++	ready, _, _ := un.NestedBool(obj.Object, "status", "restorable")
++	phase := field(obj, "status", "phase")
++	if !ready || (phase != "Ready" && !(phase == "LocalReady" && placement(b) == "SameNode")) {
++		return nil, nil
++	}
++	return obj, nil
++}
++func (r *SandboxReconciler) vmPause(ctx context.Context, args core.EnsureFuncArgs) error {
++	b, p := args.Box, args.Pod
++	if c := utils.GetSandboxCondition(args.NewStatus, string(a.SandboxConditionPaused)); c != nil && c.Status == metav1.ConditionTrue {
++		return nil
++	}
++	// During Pause, transfer exclusive lifecycle control of this exact test Pod
++	// to AGC. The Sandbox remains in Paused and may not create a replacement.
++	if p != nil {
++		if p.UID != b.Status.PodInfo.PodUID || p.Labels[a.LabelSandboxUID] != string(b.UID) || p.Spec.RuntimeClassName == nil || *p.Spec.RuntimeClassName != "cube" {
++			return fmt.Errorf("source mismatch")
++		}
++		if parent := metav1.GetControllerOf(p); parent != nil && parent.Kind == "PodRestore" && parent.APIVersion == "agc.cloud.tencent.com/v1alpha1" {
++			prev := &un.Unstructured{}
++			prev.SetAPIVersion(parent.APIVersion)
++			prev.SetKind(parent.Kind)
++			if err := r.vmReader.Get(ctx, client.ObjectKey{Namespace: b.Namespace, Name: parent.Name}, prev); err != nil {
++				return err
++			}
++			if prev.GetUID() != parent.UID || len(prev.GetOwnerReferences()) != 1 || prev.GetOwnerReferences()[0].UID != b.UID || field(prev, "status", "targetUID") != string(p.UID) || field(prev, "status", "phase") != "Ready" {
++				return fmt.Errorf("unverified previous restore")
++			}
++		} else if len(p.OwnerReferences) > 0 {
++			if len(p.OwnerReferences) != 1 || !metav1.IsControlledBy(p, b) || p.DeletionTimestamp != nil {
++				return fmt.Errorf("cannot hand off source")
++			}
++			patch := p.DeepCopy()
++			patch.OwnerReferences = nil
++			if patch.Annotations == nil {
++				patch.Annotations = map[string]string{}
++			}
++			patch.Annotations["test.agc.local/handoff"] = string(b.UID)
++			return r.Patch(ctx, patch, client.MergeFromWithOptions(p, client.MergeFromWithOptimisticLock{}))
++		}
++		if len(p.OwnerReferences) == 0 && p.Annotations["test.agc.local/handoff"] != string(b.UID) {
++			return fmt.Errorf("missing handoff")
++		}
++	}
++	snap, err := r.vmSnap(ctx, b, p != nil && p.DeletionTimestamp == nil)
++	if err != nil || snap == nil || p != nil {
++		return err
++	}
++	if err = r.vmReader.Get(ctx, client.ObjectKeyFromObject(b), &v1.Pod{}); !apierrors.IsNotFound(err) {
++		return err
++	}
++	utils.SetSandboxCondition(args.NewStatus, metav1.Condition{Type: string(a.SandboxConditionPaused), Status: metav1.ConditionTrue, Reason: "AGCVMReady", LastTransitionTime: metav1.Now()})
++	return nil
++}
++func (r *SandboxReconciler) vmResume(ctx context.Context, args core.EnsureFuncArgs) error {
++	b, p := args.Box, args.Pod
++	snap, err := r.vmSnap(ctx, b, false)
++	if err != nil || snap == nil {
++		return err
++	}
++	policy := placement(b)
++	op, err := r.vmOp(ctx, b, "PodRestore", map[string]any{"snapshotRef": map[string]any{"name": snap.GetName(), "uid": string(snap.GetUID())}, "targetPod": map[string]any{"name": b.Name, "placement": map[string]any{"policy": policy}}}, p == nil)
++	if err != nil || op == nil || p == nil {
++		return err
++	}
++	if field(op, "spec", "snapshotRef", "uid") != string(snap.GetUID()) || field(op, "spec", "targetPod", "name") != b.Name || field(op, "spec", "targetPod", "placement", "policy") != policy {
++		return fmt.Errorf("restore mismatch")
++	}
++	target := field(op, "status", "targetUID")
++	if target == "" || p.Status.Phase != v1.PodRunning {
++		return nil
++	}
++	if target != string(p.UID) || p.UID == b.Status.PodInfo.PodUID || ((p.Spec.NodeName == b.Status.PodInfo.NodeName) != (policy == "SameNode")) {
++		return fmt.Errorf("target identity or placement mismatch")
++	}
++	// Keep AGC in charge of its restored Pod. Parent chain: Sandbox -> PodRestore -> Pod.
++	if field(op, "status", "phase") != "Ready" {
++		return nil
++	}
++	if !metav1.IsControlledBy(p, op) || p.Labels[a.LabelSandboxUID] != string(b.UID) || field(op, "status", "targetNode") != p.Spec.NodeName || field(op, "status", "snapshotUID") != string(snap.GetUID()) {
++		return fmt.Errorf("restore parent mismatch")
++	}
++	// Normalize only on this reconcile copy after verifying config and manifest.
++	args.Pod = p.DeepCopy()
++	normalizeSnapshotImage(args.Pod, snap)
++	return r.getControl(args.Pod).EnsureSandboxResumed(ctx, args)
++}
++
++// Never replay the runtime bootstrap when AGC restores an already running VM.
++// Limit the translation to the exact envd hook and sleep command in these fixtures.
++func generateVMPod(ctx context.Context, args core.PodGenerateArgs) (*v1.Pod, error) {
++	p, err := core.GeneratePodFromSandbox(ctx, args)
++	if err == nil && args.Box.Namespace == "REPLACE_AGC_NAMESPACE" && strings.HasPrefix(args.Box.Name, "workspace-pool-") && len(p.Spec.Containers) == 2 && p.Spec.Containers[1].Name == "guest-mount-admin" {
++		c := &p.Spec.Containers[0]
++		if c.Name != "sandbox" || c.Lifecycle == nil || c.Lifecycle.PostStart == nil || c.Lifecycle.PostStart.Exec == nil || len(c.Command) != 3 || c.Command[2] != "ln -s /mnt/awv/workspace /workspace; exec tail -f /proc/self/stat" {
++			return nil, fmt.Errorf("unexpected CFS runtime")
++		}
++		cmd := c.Lifecycle.PostStart.Exec.Command
++		if len(cmd) != 3 || cmd[0] != "bash" || cmd[1] != "-ec" || !strings.Contains(cmd[2], "cfs-envd-run.sh") {
++			return nil, fmt.Errorf("unexpected test hook")
++		}
++		c.Lifecycle.PostStart = nil
++		c.Command = []string{"bash", "-ec", "ln -s /mnt/awv/workspace /workspace; for i in {1..300}; do if [[ -x /mnt/envd/envd-run.sh && -x /mnt/envd/envd ]]; then " + cmd[2] + "; exec tail -f /proc/self/stat; fi; sleep 0.1; done; exit 1"}
++		return p, nil
++	}
++	if err != nil || !vmEnabled(args.Box) {
++		return p, err
++	}
++	if len(p.Spec.Containers) != 1 {
++		return nil, fmt.Errorf("unexpected main container count")
++	}
++	c := &p.Spec.Containers[0]
++	if c.Name != "sandbox" || len(c.Command) != 2 || c.Command[0] != "sleep" || c.Command[1] != "infinity" || len(c.Args) != 0 || c.Lifecycle == nil || c.Lifecycle.PostStart == nil || c.Lifecycle.PostStart.Exec == nil {
++		return nil, fmt.Errorf("unexpected bootstrap")
++	}
++	cmd := c.Lifecycle.PostStart.Exec.Command
++	if len(cmd) != 2 || cmd[0] != "bash" || cmd[1] != "/mnt/envd/envd-run.sh" {
++		return nil, fmt.Errorf("unknown hook")
++	}
++	c.Lifecycle.PostStart = nil
++	c.Command = []string{"bash", "-ec", "for i in {1..300}; do if [[ -x /mnt/envd/envd-run.sh && -x /mnt/envd/envd ]]; then bash /mnt/envd/envd-run.sh; exec sleep infinity; fi; sleep 0.1; done; exit 1"}
++	return p, nil
++}
++
++var sha256Digest = regexp.MustCompile("^sha256:[a-f0-9]{64}$")
++
++func normalizeSnapshotImage(p *v1.Pod, snap *un.Unstructured) {
++	if p.Spec.RuntimeClassName == nil || *p.Spec.RuntimeClassName != "cube" {
++		return
++	}
++	images, _, _ := un.NestedSlice(snap.Object, "status", "artifacts", "vm", "baseImages")
++	for _, val := range images {
++		image, ok := val.(map[string]any)
++		if !ok || image["name"] != "agent-runtime" {
++			continue
++		}
++		cfg, _ := image["imageConfigDigest"].(string)
++		digest, _ := image["imageDigest"].(string)
++		if !sha256Digest.MatchString(cfg) || !sha256Digest.MatchString(digest) {
++			continue
++		}
++		for _, c := range p.Spec.InitContainers {
++			if c.Name != "agent-runtime" || (c.Image != cfg && !strings.HasSuffix(c.Image, "@"+digest)) {
++				continue
++			}
++			for i, st := range p.Status.InitContainerStatuses {
++				if st.Name == c.Name && strings.HasSuffix(st.ImageID, "@"+digest) && (st.Image == cfg || st.Image == "localhost/cube-cri/snapshot-image:"+strings.Replace(cfg, ":", "-", 1)) {
++					p.Status.InitContainerStatuses[i].Image = c.Image
++				}
++			}
++		}
++	}
++}
+--- /dev/null
++++ b/pkg/controller/sandbox/agc_vm_test.go
+@@ -0,0 +1,94 @@
++package sandbox
++
++import (
++	"context"
++	a "github.com/openkruise/agents/api/v1alpha1"
++	"github.com/openkruise/agents/pkg/controller/sandbox/core"
++	v1 "k8s.io/api/core/v1"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	un "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
++	"sigs.k8s.io/controller-runtime/pkg/client/fake"
++	"strings"
++	"testing"
++)
++
++func TestAGCVMScope(t *testing.T) {
++	b := &a.Sandbox{}
++	b.Namespace = "REPLACE_AGC_NAMESPACE"
++	for _, x := range []struct {
++		name    string
++		enabled bool
++		policy  string
++	}{
++		{"vm3-awv-cross-aaa", true, "DifferentNode"}, {"vm3-plain-same-bbb", true, "SameNode"}, {"plain-xxx", false, ""}, {"vm3-other", false, ""},
++	} {
++		b.Name = x.name
++		if vmEnabled(b) != x.enabled || x.enabled && placement(b) != x.policy {
++			t.Fatal(x.name)
++		}
++	}
++	b.Namespace = "default"
++	b.Name = "vm3-plain-cross-abc"
++	if vmEnabled(b) {
++		t.Fatal("escaped lab")
++	}
++}
++func TestAGCVMSnapshotGate(t *testing.T) {
++	b := &a.Sandbox{}
++	b.Name = "vm3-plain-cross-test"
++	b.Namespace = "REPLACE_AGC_NAMESPACE"
++	b.UID = "sandbox"
++	b.Status.PodInfo.PodUID = "source"
++	b.Status.PodInfo.NodeName = "node"
++	for _, x := range []struct {
++		phase, owner, source string
++		ready, accept, fail  bool
++	}{
++		{"LocalReady", "sandbox", "source", true, false, false}, {"Ready", "sandbox", "source", false, false, false},
++		{"Ready", "other", "source", true, false, true}, {"Ready", "sandbox", "other", true, false, true},
++		{"Failed", "sandbox", "source", false, false, true}, {"Ready", "sandbox", "source", true, true, false},
++	} {
++		obj := &un.Unstructured{Object: map[string]any{
++			"apiVersion": "agc.cloud.tencent.com/v1alpha1", "kind": "PodSnapshot",
++			"metadata": map[string]any{"namespace": b.Namespace, "name": "agc-source", "ownerReferences": []any{map[string]any{"uid": x.owner}}},
++			"spec":     map[string]any{"sourcePodRef": map[string]any{"name": b.Name, "uid": x.source}, "snapshotType": "VM", "mode": "Pause"},
++			"status":   map[string]any{"phase": x.phase, "restorable": x.ready}}}
++		c := fake.NewClientBuilder().WithObjects(obj).Build()
++		r := &SandboxReconciler{Client: c, vmReader: c}
++		snap, err := r.vmSnap(context.Background(), b, false)
++		if (err != nil) != x.fail || (snap != nil) != x.accept {
++			t.Fatalf("%+v err=%v snap=%v", x, err, snap)
++		}
++	}
++	p := &v1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "foreign"}}
++	if err := (&SandboxReconciler{}).vmPause(context.Background(), core.EnsureFuncArgs{Box: b, NewStatus: &b.Status, Pod: p}); err == nil {
++		t.Fatal("foreign Pod")
++	}
++}
++func TestAGCVMImageMatch(t *testing.T) {
++	rt := "cube"
++	cfg := "sha256:" + strings.Repeat("a", 64)
++	dg := "sha256:" + strings.Repeat("b", 64)
++	img := "localhost/cube-cri/snapshot-image:sha256-" + strings.Repeat("a", 64)
++	id := "repo/runtime@" + dg
++	snap := &un.Unstructured{}
++	snap.Object = map[string]any{}
++	if err := un.SetNestedSlice(snap.Object, []any{map[string]any{"name": "agent-runtime", "imageConfigDigest": cfg, "imageDigest": dg}}, "status", "artifacts", "vm", "baseImages"); err != nil {
++		t.Fatal(err)
++	}
++	for _, x := range []struct {
++		spec, status, id string
++		match            bool
++	}{
++		{cfg, img, id, true}, {id, img, id, true}, {cfg, img, id + "0", false}, {cfg, img + "0", id, false}, {dg, img, id, false}, {"repo/runtime:tag", img, id, false},
++	} {
++		p := &v1.Pod{}
++		p.Spec.RuntimeClassName = &rt
++		p.Spec.InitContainers = []v1.Container{{Name: "agent-runtime", Image: x.spec}}
++		p.Status.InitContainerStatuses = []v1.ContainerStatus{{Name: "agent-runtime", Image: x.status, ImageID: x.id}}
++		normalizeSnapshotImage(p, snap)
++		if (p.Status.InitContainerStatuses[0].Image == x.spec) != x.match {
++			t.Fatalf("%+v", x)
++		}
++	}
++}
+--- a/pkg/controller/sandbox/sandbox_controller.go
++++ b/pkg/controller/sandbox/sandbox_controller.go
+@@ -156,13 +156,14 @@
+ 	// With tracing disabled this returns the manager's client unwrapped.
+ 	cli := tracing.NewWriteTrackingClient(mgr.GetClient())
+ 	checkpointControl := core.NewCheckpointControl(cli, recorder)
+-	podControl := core.NewPodControl(cli, recorder, core.GeneratePodFromSandbox)
++	podControl := core.NewPodControl(cli, recorder, generateVMPod)
+ 	podControl.SetCheckpointIDAnnotationKey(checkpointIDAnnotationKey)
+ 	// The runtime client TLS material is the single switch for runtime HTTPS:
+ 	// it both enables the client side (below) and lets new pods advertise the
+ 	// capability, so a stamped sandbox is always one this controller can reach.
+ 	podControl.SetAdvertiseRuntimeTLS(runtimeTLSBundle != nil)
+ 	err := (&SandboxReconciler{
++		vmReader:          mgr.GetAPIReader(),
+ 		Client:            cli,
+ 		Scheme:            mgr.GetScheme(),
+ 		checkpointControl: checkpointControl,
+@@ -195,6 +196,7 @@
+
+ // SandboxReconciler reconciles a Sandbox object
+ type SandboxReconciler struct {
++	vmReader client.Reader
+ 	client.Client
+ 	Scheme            *runtime.Scheme
+ 	controls          map[string]core.SandboxControl
+@@ -370,6 +372,10 @@
+ 		return result, timerErr
+ 	}
+ 	requeueAfter := result.RequeueAfter
++	// A PodRestore-owned target does not trigger the direct Pod owner watch.
++	if vmEnabled(box) && pod != nil && !metav1.IsControlledBy(pod, box) && (requeueAfter == 0 || requeueAfter > 2*time.Second) {
++		requeueAfter = 2 * time.Second
++	}
+
+ 	// calculate sandbox status
+ 	var shouldRequeue bool
+@@ -414,13 +420,23 @@
+ 		// Once the pre-pause checkpoint gate clears, EnsureSandboxPaused drives
+ 		// the pause state machine to completion (Paused reaches Status=True only
+ 		// after the pod is fully deleted) and is idempotent once pause finishes.
+-		err = r.getControl(args.Pod).EnsureSandboxPaused(ctx, args)
++		if vmEnabled(box) {
++			requeueAfter = time.Second
++			err = r.vmPause(ctx, args)
++		} else {
++			err = r.getControl(args.Pod).EnsureSandboxPaused(ctx, args)
++		}
+ 		tracing.EndSpan(ctx, span, err)
+ 	case agentsv1alpha1.SandboxResuming:
+ 		ctx, span := tracing.StartControllerSpan(ctx, tracing.SpanControllerEnsureSandboxResumed)
+ 		// Once the resume succeeds, run the common resume finalization: drop
+ 		// the Paused condition and remove the pause finalizer.
+-		err = r.getControl(args.Pod).EnsureSandboxResumed(ctx, args)
++		if vmEnabled(box) {
++			requeueAfter = time.Second
++			err = r.vmResume(ctx, args)
++		} else {
++			err = r.getControl(args.Pod).EnsureSandboxResumed(ctx, args)
++		}
+ 		resumedCond := utils.GetSandboxCondition(args.NewStatus, string(agentsv1alpha1.SandboxConditionResumed))
+ 		if err == nil && resumedCond != nil && resumedCond.Status == metav1.ConditionTrue {
+ 			r.finalizeResumePhase(ctx, args)
+@@ -600,6 +616,9 @@
+ 	}
+ 	if recordTerminatingEvent {
+ 		r.recordSandboxTerminatingEvent(box)
++	}
++	if vmEnabled(box) && pod != nil {
++		return ctrl.Result{RequeueAfter: time.Second}, nil
+ 	}
+ 	return ctrl.Result{}, nil
+ }
+--- a/pkg/controller/sandbox/core/common_control.go
++++ b/pkg/controller/sandbox/core/common_control.go
+@@ -19,6 +19,7 @@
+ import (
+ 	"context"
+ 	"fmt"
++	"strings"
+ 	"time"
+
+ 	corev1 "k8s.io/api/core/v1"
+@@ -324,19 +325,20 @@
+ // matches the corresponding image reported in pod.Status. Returns false if any mismatch or
+ // missing status is found, indicating the caller should wait for the status to converge.
+ func isContainersConsistent(ctx context.Context, pod *corev1.Pod, box *agentsv1alpha1.Sandbox) bool {
+-	initStatusImages := make(map[string]string, len(pod.Status.InitContainerStatuses))
++	initStatusImages := make(map[string]corev1.ContainerStatus, len(pod.Status.InitContainerStatuses))
+ 	for _, initStatus := range pod.Status.InitContainerStatuses {
+-		initStatusImages[initStatus.Name] = initStatus.Image
++		initStatusImages[initStatus.Name] = initStatus
+ 	}
+ 	for _, initContainer := range pod.Spec.InitContainers {
+-		statusImage, found := initStatusImages[initContainer.Name]
++		reported, found := initStatusImages[initContainer.Name]
+ 		if !found {
+ 			klog.FromContext(ctx).Info("init container status not found, waiting",
+ 				"sandbox", klog.KObj(box),
+ 				"container", initContainer.Name)
+ 			return false
+ 		}
+-		if !imageRefsEqual(initContainer.Image, statusImage) {
++		statusImage := reported.Image
++		if !imageRefsEqual(initContainer.Image, statusImage) && !sameCubeDigest(pod, initContainer.Image, reported) {
+ 			klog.FromContext(ctx).Info("init container image mismatch between spec and status, waiting",
+ 				"sandbox", klog.KObj(box),
+ 				"container", initContainer.Name,
+@@ -346,6 +348,28 @@
+ 		}
+ 	}
+ 	return true
++}
++
++// Cube may expose the image config hash in Image and the pulled manifest
++// in ImageID. Only accept a pinned digest matched by the same container.
++func sameCubeDigest(pod *corev1.Pod, requested string, reported corev1.ContainerStatus) bool {
++	if pod.Spec.RuntimeClassName == nil || *pod.Spec.RuntimeClassName != "cube" {
++		return false
++	}
++	if !strings.HasPrefix(reported.Image, "sha256:") || len(reported.Image) != 71 {
++		return false
++	}
++	want, err := reference.ParseNormalizedNamed(requested)
++	if err != nil {
++		return false
++	}
++	got, err := reference.ParseNormalizedNamed(reported.ImageID)
++	if err != nil {
++		return false
++	}
++	a, pinned := want.(reference.Digested)
++	b, pulled := got.(reference.Digested)
++	return pinned && pulled && a.Digest() == b.Digest()
+ }
+
+ // imageRefsEqual compares two image references accounting for registry normalization.
+--- /dev/null
++++ b/pkg/controller/sandbox/core/cube_image_test.go
+@@ -0,0 +1,34 @@
++package core
++
++import (
++	corev1 "k8s.io/api/core/v1"
++	"strings"
++	"testing"
++)
++
++func TestCubeImageGuard(t *testing.T) {
++	a := "sha256:" + strings.Repeat("a", 64)
++	b := "sha256:" + strings.Repeat("b", 64)
++	image := "example.com/dep/runtime:0.3@" + a
++	id := "docker.io/openkruise/agent-runtime@" + a
++	for _, tc := range []struct {
++		title, rt, request, reported, imageid string
++		accept                                bool
++	}{
++		{"exact-manifest-across-mirrors", "cube", image, b, id, true},
++		{"wrong-digest", "cube", image, b, "docker.io/foo/bar@" + b, false},
++		{"tag-only", "cube", "example.com/dep/runtime:0.3", b, id, false},
++		{"wrong-runtime", "runc", image, b, id, false},
++		{"missing-image-id", "cube", image, b, "", false},
++		{"config-id-alone", "cube", image, b, a, false},
++		{"wrong-image-name", "cube", image, "example.com/bad/runtime:1", id, false},
++	} {
++		t.Run(tc.title, func(t *testing.T) {
++			p := &corev1.Pod{}
++			p.Spec.RuntimeClassName = &tc.rt
++			if sameCubeDigest(p, tc.request, corev1.ContainerStatus{Image: tc.reported, ImageID: tc.imageid}) != tc.accept {
++				t.Fatal(tc.title)
++			}
++		})
++	}
++}

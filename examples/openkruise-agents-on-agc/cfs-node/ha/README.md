@@ -2,7 +2,7 @@
 
 [简体中文](README_zh.md) · [Base guide](../README.md) · [Evidence](evidence.json)
 
-Two Manager replicas share one Service. The unmodified E2B Python SDK 2.50.0 can reconnect to a running sandbox through the surviving replica and release it. **Cross-node VM resume with a dynamically reattached CFS directory did not pass.**
+Two Managers share a Service. The unmodified E2B Python SDK 2.50.0 can reconnect to a running sandbox through the surviving replica and release it. Pause is disabled here. To resume a paused sandbox, use the [cross-node VM lab](../vm/README.md).
 
 ## How it works
 
@@ -80,8 +80,4 @@ CONFIRM_ALL_RELEASED=yes bash cleanup.sh
 - Trusted internal lab. The upstream key is shared. Tests cover access control on specific patched Manager endpoints. Restrict the stock Manager, Gateway and Kubernetes API separately. Hostile tenant isolation, rotation and public access were not tested.
 - Manager scans active leases every three seconds. Creation accepts 30–900 seconds with a 3600-second upstream backstop. These are experimental deadlines. If `locked`, `reaping` or `quarantine` persists, retain clients and storage, verify the original Sandbox, Pod UID and both mounts. Do not clear the Lease by hand.
 - The experiment stopped one Manager Pod after delivery. Crashes during claim or detach, node loss and loss of both replicas were not tested. The lab script reloads the binary into an ephemeral volume on replacement. Build a pinned image for persistent operation.
-- In a separate VM experiment, the original process, memory nonce and temporary file survived cross-node restoration. CSI publication succeeded on the target, but the guest still lacked the submount after a delayed retry. The SDK received 503. This deployment disables pause and omits the experimental Controller.
-
-### Diagnosing an empty directory after VM restore
-
-The [node client](../probe/main.go) mounts the CFS directory under the new Pod UID’s `emptyDir`. The guest reads it through `/mnt/awv/workspace`. The node reported success but the original process saw only the parent mount. A delayed retry did not restore the marker. Check whether the restored VM and the target kubelet use the same `emptyDir` backing directory. If the VM uses the saved directory, publishing to a separate directory under the new Pod UID will not change its view. This explanation fits the observations but still needs a mount-source comparison on the same runtime version.
+- The historical `vm_experiment` in [the original results](evidence.json) used `emptyDir`. Node publication succeeded but the guest lacked the submount even after a retry. The revised lab uses a dedicated CSI parent volume and [passed in both directions](../vm/evidence.json).

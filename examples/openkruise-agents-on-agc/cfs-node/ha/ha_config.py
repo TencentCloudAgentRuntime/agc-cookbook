@@ -11,6 +11,9 @@ p["affinity"]={"nodeAffinity":json.loads((s/"ds.json").read_text())["items"][0][
   "podAntiAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[dict(labelSelector=dict(matchLabels=dict(app="cfs-direct-manager")),topologyKey="kubernetes.io/hostname")]}}
 env=p["containers"][0]["env"]
 env.extend([dict(name="AGC_CFS_NS",value=os.environ["AWV_NAMESPACE"]),dict(name="AGC_CFS_VM",value="0")])
+if os.environ.get("CFS_VM") == "yes":
+    next(e for e in env if e["name"] == "AGC_CFS_VM")["value"] = "1"
+    env.append(dict(name="AGC_CFS_SLOT", value=os.environ["AGC_CFS_SLOT"]))
 for a in 'ab':
     path=s/("proof-"+a)
     with path.open("x") as out:

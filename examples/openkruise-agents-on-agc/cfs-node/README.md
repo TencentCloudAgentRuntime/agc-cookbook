@@ -8,6 +8,8 @@
 
 [Advanced lab · dual Managers, workspace authorization and expiry](ha/README.md). Choose one mode per namespace. Both use the same resource names.
 
+For cross-node `pause()` and `Sandbox.connect()`, complete steps 1–3 below, then follow the [VM lab](vm/README.md). Deploy it separately with one additional PV/PVC pair for an empty directory.
+
 ```mermaid
 flowchart LR
   SDK["E2B Python 2.50.0"] -->|"create / kill"| M["cfs-direct-manager"]

@@ -8,6 +8,8 @@
 
 [进阶实验 · 双 Manager、目录授权和超时回收](ha/README_zh.md)。两种模式共用资源名，二选一部署。
 
+需要 `pause()` 和 `Sandbox.connect()` 跨节点恢复时，先完成下方①至③，再转到[动态 CFS 恢复实验](vm/README_zh.md)。该模式单独部署，额外绑定一对空目录 PV/PVC。
+
 ```mermaid
 flowchart LR
   SDK["E2B Python 2.50.0"] -->|"create / kill"| M["cfs-direct-manager"]

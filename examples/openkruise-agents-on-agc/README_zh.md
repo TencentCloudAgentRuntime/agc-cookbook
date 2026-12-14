@@ -21,6 +21,8 @@
 
 本例的动态 AWV 由**集群内的 E2B 适配服务**校验 PVC 归属并协调挂载。业务使用原版 E2B Python SDK 2.50.0。若需要共享一个文件系统、按目录划分工作区，可选[节点级 CFS-CSI](cfs-node/README_zh.md)。该路径直连定制 Manager，另有[双 Manager 实验](cfs-node/ha/README_zh.md)。
 
+[动态 CFS 跨节点恢复](cfs-node/vm/README_zh.md)是共享存储的进阶实验。原版 SDK 通过定制 Manager 和 Controller 暂停并恢复同一个沙箱，另需一个只承载空目录的 CSI 卷。
+
 ## 架构图
 
 ```mermaid

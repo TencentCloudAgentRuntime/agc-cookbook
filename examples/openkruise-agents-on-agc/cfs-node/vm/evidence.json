@@ -1,0 +1,60 @@
+{
+  "date": "2026-12-14",
+  "sdk": "e2b 2.50.0",
+  "agents": "v0.6.0 with Controller, Manager and node client changes",
+  "storage": "Tencent Cloud CFS NFSv4, node CSI, nosharecache on empty parent only",
+  "runs": [
+    {
+      "source": "N1",
+      "target": "N2",
+      "peer": "N2",
+      "preheated": true,
+      "pod_uid_changed": true,
+      "same_sandbox": true,
+      "snapshot": "Ready",
+      "restore": "Ready",
+      "duplicate_claim_http": 409,
+      "sdk_connect": true,
+      "original_pid": 55,
+      "same_memory_nonce": true,
+      "counter": [
+        41,
+        42
+      ],
+      "rootfs": true,
+      "workspace": true,
+      "node_publish_and_unpublish_pairs_A": 2,
+      "independent_readback": true,
+      "peer_same_container": true,
+      "peer_fsync_readbacks": 110,
+      "peer_completions_between_paused_and_restored_events": 20,
+      "both_leases": "free"
+    },
+    {
+      "source": "N2",
+      "target": "N1",
+      "peer": "N1",
+      "preheated": true,
+      "pod_uid_changed": true,
+      "same_sandbox": true,
+      "snapshot": "Ready",
+      "restore": "Ready",
+      "duplicate_claim_http": 409,
+      "sdk_connect": true,
+      "original_pid": 55,
+      "same_memory_nonce": true,
+      "counter": [
+        41,
+        42
+      ],
+      "rootfs": true,
+      "workspace": true,
+      "node_publish_and_unpublish_pairs_A": 2,
+      "independent_readback": true,
+      "peer_same_container": true,
+      "peer_fsync_readbacks": 113,
+      "peer_completions_between_paused_and_restored_events": 23,
+      "both_leases": "free"
+    }
+  ]
+}

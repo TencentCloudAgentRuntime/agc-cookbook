@@ -56,6 +56,9 @@ def render(mode):
     *clients, pool = json.load(sys.stdin)["items"]
     if mode == "pool":
         spec = pool["spec"]["template"]["spec"]
+        if os.environ.get("CFS_VM") == "yes":
+            assert spec["volumes"][0]["name"] == "cfs-host"
+            spec["volumes"][0] = dict(name="cfs-host", persistentVolumeClaim=dict(claimName="cfs-slot"))
         worker(spec, spec["containers"][1], "guest")
         spec["containers"][1]["securityContext"]["runAsGroup"] = 1000
         return [pool]
