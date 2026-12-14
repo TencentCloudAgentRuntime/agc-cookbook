@@ -2,7 +2,7 @@
 
 [简体中文](README_zh.md) · [Main guide](../README.md) · [Validation](../validation.md) · [Recommended · node-level CFS CSI](../cfs-node/README.md)
 
-> This is the static NFS PV and bind mount flow shown in the video. To reuse the managed AGC CFS plugin, start with the [node-level guide](../cfs-node/README.md).
+> This lab uses a static NFS PV and bind mounts. To reuse the managed AGC CFS plugin, start with the [node-level guide](../cfs-node/README.md).
 
 To use one filesystem concurrently on two nodes, provision one dedicated CFS export and one RWX PVC. Both Agents use `workspace-pool` and write files with the same name under their respective `/workspace` directories. The backend owns the mapping from Agent to authorized directory.
 

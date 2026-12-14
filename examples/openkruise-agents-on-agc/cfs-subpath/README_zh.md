@@ -2,7 +2,7 @@
 
 [English](README.md) · [主教程](../README_zh.md) · [验证记录](../validation.md) · [推荐 · 节点级 CFS-CSI](../cfs-node/README_zh.md)
 
-> 这是视频演示的静态 NFS PV 与本机 bind mount 方案。要复用 AGC 托管 CFS 插件，请从[节点级六步教程](../cfs-node/README_zh.md)开始。
+> 本实验使用静态 NFS PV 与本机 bind mount 方案。要复用 AGC 托管 CFS 插件，请从[节点级六步教程](../cfs-node/README_zh.md)开始。
 
 多台机器同时使用一份文件系统时，管理员准备一个专用 CFS 和一个 RWX PVC。两个 Agent 共用模板 `workspace-pool`，在各自的 `/workspace` 下写同名文件。业务后端保存 Agent 与授权目录的关系。
 

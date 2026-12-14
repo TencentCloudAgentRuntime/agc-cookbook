@@ -14,18 +14,16 @@ if not any(host in ipaddress.ip_network(net) for net in ("10.0.0.0/8","172.16.0.
  raise SystemExit("Expected a private Tencent Cloud CFS mount IPv4")
 PY2
 k get configmap sandbox-injection-config -o json >.build/incoming.json
-jq -e '(.data|has("csi")|not) and (.data["agent-runtime"]|fromjson|any(.volume[];.name=="envd-volume"))' .build/incoming.json
+jq -e '(.data["agent-runtime"]|fromjson|any(.volume[];.name=="envd-volume"))' .build/incoming.json
 mv .build/incoming.json .build/before.json
-jq -r '.data["agent-runtime"]' .build/before.json > .build/runtime.json
-for res in pv/pv-cfs-workspace pvc/cfs-shared sandboxset/cfs-pool pod/cfs-lab-seed pod/cfs-lab-readback;do
+for res in pv/pv-cfs-workspace pvc/cfs-shared sandboxset/workspace-pool pod/cfs-lab-seed;do
   test -z "$(k get "$res" --ignore-not-found -o name)" || { echo "Conflict: $res"; exit 1; }
 done
-k get deploy sandbox-manager -o json |jq -e '.spec.template.spec.containers|length==1 and all(.[0].env[]?;.name!="DYNAMIC_STORAGE_DRIVER_LIST")'
 k get runtimeclass cube
 for n in "$CFS_NODE" "$CFS_TARGET_NODE";do
  k get nodes -l "kubernetes.io/hostname=$n,agc.cloud.tencent.com/cube-ready=true,kubernetes.io/arch=amd64" -o json|jq -e '.items|length==1'
 done
-python3 seed.py seed >.build/seed.json
+python3 seed.py >.build/seed.json
 k create --dry-run=server -f .build/seed.json
 k create -f .build/seed.json
 k wait pod/cfs-lab-seed --for=jsonpath='{.status.phase}'=Succeeded --timeout=100s

@@ -1,6 +1,6 @@
 # Dynamic AWV validation record
 
-For the 2026-12-14 two-node handoff, see the [recorded timeline](../validation.md) and [sanitized samples](../evidence.json). The video uses the cross-node run. The earlier fault injection below used a separate, single-node run.
+For the 2026-12-14 two-node handoff, see the [recorded timeline](../validation.md) and [sanitized samples](../evidence.json). The earlier fault injection below used a separate, single-node run.
 
 ## Historical single-node experiment
 

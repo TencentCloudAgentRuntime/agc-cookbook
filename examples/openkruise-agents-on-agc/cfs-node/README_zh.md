@@ -1,6 +1,6 @@
 # 推荐方案 · 节点级 CFS-CSI 在领取预热 Cube 时挂载子目录
 
-[English](README.md) · [返回 OpenKruise Agents](../README_zh.md) · [实测记录](validation.json)
+[English](README.md) · [返回 OpenKruise Agents](../README_zh.md) · [实测记录](validation.json) · [晓伊版演示视频（03:18）](../README_zh.md#演示视频)
 
 管理员在 AGC 安装一次 **CFS** 组件。业务后端用原版 E2B SDK 从同一个 `workspace-pool` 领取 Cube，A、B 分别把同一文件系统的 `/agent-a`、`/agent-b` 映射为 `/workspace`。每个 Cube 内无需运行 CFS 驱动。
 
@@ -16,7 +16,7 @@ flowchart LR
   G --> C
 ```
 
-**适用范围**　本例复用节点插件，领取时的编排由 [adapter.py](adapter.py) 完成。它消费 SDK 的 `subPath`，校验后把它转换成 CFS 驱动的 `path`。不会修改运行中 Pod 的 `volumeMounts.subPath`，也不要求 Manager 加载 `csi` 注入模板。需要 SDK 直连 Manager 时，见 [Cube 内驱动方案](../cfs-csi/README_zh.md)。视频演示的 [本机 bind mount 方案](../cfs-subpath/README_zh.md) 使用同名池，三种实验请分开部署。
+**挂载流程**　[adapter.py](adapter.py) 校验 SDK 请求中的 `subPath`，将它转换成节点驱动的 `path`。运行中 Pod 的 `volumeMounts` 保持不变。节点插件负责挂载，Cube 只接收自己的目录。另一份[静态 NFS 实验](../cfs-subpath/README_zh.md)使用同名池，请分开部署。
 
 仅用于可信的专用实验环境。节点客户端可以调用 CSI socket，虽然目录只读，调用仍有挂载权限。Cube 内有共享 PID 和用于正常解挂的 `guest-mount-admin`。本机两个端口模拟 A、B，用同一把已有测试密钥，不能代表租户身份。禁止对公网暴露。生产需要把目录归属绑定到已认证身份，隔离节点操作权限，补齐持久租约、超时和异常回收。
 
@@ -46,7 +46,8 @@ export CFS_NODE=node-a CFS_TARGET_NODE=node-b
 export TENCENTCLOUD_REGION=ap-singapore CFS_FS_ID=cfs-example CFS_VPC_ID=vpc-example
 export CONFIRM_EMPTY_CFS=yes CONFIRM_DEDICATED_MANAGER=yes
 python3 -m pip install 'tencentcloud-sdk-python-cfs==3.1.218'
-(cd ../cfs-csi && bash 01-prepare.sh && bash 02-storage.sh)
+bash storage/01-prepare.sh
+bash storage/02-storage.sh
 ```
 
 初始化通过独立 NFS 管理 Pod 创建两个 `1000:1000`、`0750` 的目录和各自的 `.workspace-id`。新建时需有创建目录和调整属主的权限。已有环境须先设置 `CFS_NODE` 和 `CFS_TARGET_NODE`，均为与节点名一致的 hostname 标签值。
@@ -125,3 +126,5 @@ k get pods -l placement=cfs-workload -o wide
 异常时保留 `.lab` 和节点客户端，停写并核实租约、Pod UID、PV 以及驱动日志。仅对明确已发布且尚未释放的本轮挂载，在独立终端运行 `kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" port-forward svc/sandbox-manager 41980:8080`，在原终端按实际 Agent 执行 `python3 recover.py a` 或 `python3 recover.py b`。状态不明时人工核对，脚本不处理超时、崩溃或重调度。
 
 正常验收后执行 `bash cleanup.sh`，回收本轮池、客户端和回读 Pod，恢复启动钩子。保留托管组件、云文件系统、PV/PVC 和数据。下次使用新的工作目录，避免覆盖 `.lab` 备份。
+
+也可以用 Make 执行。在专用控制面完成步骤①②，设置 `CFS_SERVER`、`CONFIRM_DEDICATED_MANAGER=yes` 和两台节点后，在示例目录运行 `make setup MODE=cfs-node`，代替步骤③④的预检与部署。注入测试 Key 后运行 `make run MODE=cfs-node` 代替 `bash run.sh`。清理仍在 `cfs-node` 目录中执行。

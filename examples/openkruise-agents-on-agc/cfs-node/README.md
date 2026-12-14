@@ -1,6 +1,6 @@
 # Recommended · Mount a directory at claim time with node-level CFS CSI
 
-[简体中文](README_zh.md) · [OpenKruise Agents](../README.md) · [Evidence](validation.json)
+[简体中文](README_zh.md) · [OpenKruise Agents](../README.md) · [Evidence](validation.json) · [Demo video (03:18)](../README.md#demo-video)
 
 Install the managed **CFS** add-on once. Two Agents use the unmodified E2B SDK and the same `workspace-pool`. Each sees its own directory, `/agent-a` or `/agent-b`, at `/workspace`. No CFS driver runs in either Cube.
 
@@ -16,7 +16,7 @@ flowchart LR
   G --> C
 ```
 
-[adapter.py](adapter.py) consumes and validates `subPath`, then supplies the corresponding `path` to the node driver. The running Pod's `volumeMounts` stay unchanged. No Manager `csi` injection template is needed. For direct Manager calls see the [in-Cube driver](../cfs-csi/README.md). The [bind mount demo in the video](../cfs-subpath/README.md) uses the same pool name. Run these labs separately.
+[adapter.py](adapter.py) validates `subPath` in the SDK request and supplies the corresponding `path` to the node driver. The Pod’s `volumeMounts` stay unchanged. Each Cube receives only the selected directory. Run the [static NFS lab](../cfs-subpath/README.md) separately because it uses the same pool name.
 
 **Trusted lab only.** A read-only socket directory still allows CSI operations. Each Cube shares a PID namespace with a `guest-mount-admin` helper for orderly unmounts. Two loopback ports simulate A and B with one existing Manager key. They provide no tenant authentication. Never expose these endpoints. Production needs authenticated workspace ownership, restricted node operations, durable leases and automated failure recovery.
 
@@ -46,7 +46,8 @@ export CFS_NODE=node-a CFS_TARGET_NODE=node-b
 export TENCENTCLOUD_REGION=ap-singapore CFS_FS_ID=cfs-example CFS_VPC_ID=vpc-example
 export CONFIRM_EMPTY_CFS=yes CONFIRM_DEDICATED_MANAGER=yes
 python3 -m pip install 'tencentcloud-sdk-python-cfs==3.1.218'
-(cd ../cfs-csi && bash 01-prepare.sh && bash 02-storage.sh)
+bash storage/01-prepare.sh
+bash storage/02-storage.sh
 ```
 
 A separate NFS administration Pod creates the two `1000:1000` directories with mode `0750` and their `.workspace-id` markers. Initial setup requires directory creation and ownership changes. For an existing lab, set `CFS_NODE` and `CFS_TARGET_NODE` to distinct hostname labels matching node names.
@@ -125,3 +126,5 @@ Compare Pod UID, container ID, restarts and node before and after claim. A and B
 On failure preserve `.lab` and the clients. Stop writers and inspect leases, Pod UID, PV identity and driver logs. Only for confirmed published mounts awaiting release, run `kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" port-forward svc/sandbox-manager 41980:8080` in a separate shell with the same context and namespace, then `python3 recover.py a` or `python3 recover.py b` in the original shell. Reconcile uncertain states manually. Expiry, crashes and rescheduling are outside this lab.
 
 After a successful test run `bash cleanup.sh` to retire the pool, clients and reader and restore the hook. The managed add-on, filesystem, PV/PVC and data remain. Use a fresh working directory for another run to preserve the backup.
+
+Optional Make entry points use the same dedicated control plane. Complete steps 1 and 2 and export `CFS_SERVER`, `CONFIRM_DEDICATED_MANAGER=yes` and both nodes. From the example directory use `make setup MODE=cfs-node` for preflight and deployment in steps 3 and 4. Supply the test key and run `make run MODE=cfs-node` in place of `bash run.sh`. Run cleanup from `cfs-node`.
