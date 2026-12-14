@@ -2,6 +2,8 @@
 
 [English](README.md) · [返回 OpenKruise Agents](../README_zh.md) · [实测数据](validation.json)
 
+**适用场景**　多个 Agent 需要共用一个 CFS 文件系统，由业务后端分配目录。若每个 Agent 使用独立持久化工作盘，首选 [AWV](../dynamic-awv/README_zh.md)，业务无需处理 `subPath`。
+
 **一个模板、一对 RWX PV/PVC、两个独立目录。** A 和 B 共用同一个 Manager 地址，业务请求只改变 `subPath`。原版 SDK 无需改动。管理员需要部署[基于 v0.6.0 的 Manager 补丁](manager/manager.patch)和节点客户端 DaemonSet，单独安装官方 Chart 不会自动获得这项能力。
 
 [进阶实验 · 双 Manager、目录授权和超时回收](ha/README_zh.md)。两种模式共用资源名，二选一部署。

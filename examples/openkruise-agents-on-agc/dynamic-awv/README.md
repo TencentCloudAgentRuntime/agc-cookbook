@@ -1,8 +1,12 @@
 # Mount an existing AWV when claiming a prewarmed Cube
 
-[简体中文](README_zh.md) · [Operator runbook](runbook.md) · [Validation record](validation.md) · [Node-level CFS CSI video](../README.md#demo-video)
+[简体中文](README_zh.md) · [Operator runbook](runbook.md) · [Validation record](validation.md)
 
-Use this lab when each Agent already has its own AWV and several Agents share a prewarmed pool. Each warm Cube starts with a separate empty mount directory. On claim, an in-cluster E2B adapter reserves the requested workspace for one writer, claims a ready Cube, and returns the sandbox after confirming that the Guest can see the AWV mount.
+**Use one AWV per Agent, mounted at `/workspace`.** Provision a separate PVC per Agent. The trusted backend looks up the authorized PVC and claims a Cube using the shared template, without any `subPath` logic. The in-cluster adapter checks ownership, reserves a single writer and verifies the mount before delivery.
+
+**Keep the original PVC and its bound PV when releasing a sandbox.** The next Cube can mount the same volume and continue working. With the COS backend, AWV automatically persists changes to Tencent Cloud Object Storage. Wait for the remote commit before handing the volume to another node.
+
+After stopping writers and unmounting, wait for `RemoteReady` and a cleared placement owner before handing off. A successful application write alone does not confirm a COS commit.
 
 ```mermaid
 flowchart LR

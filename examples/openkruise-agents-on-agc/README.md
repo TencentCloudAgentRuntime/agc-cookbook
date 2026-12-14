@@ -1,83 +1,63 @@
 # Provide E2B sandboxes on AGC with OpenKruise Agents
 
-[简体中文](README_zh.md) · [Recommended · node-level CFS CSI](cfs-node/README.md) · [Dynamic AWV](dynamic-awv/README.md) · [Static NFS](cfs-subpath/README.md) · [Validation](validation.md)
+[简体中文](README_zh.md) · [Recommended · one AWV per Agent](dynamic-awv/README.md) · [Shared filesystem · CFS](cfs-node/README.md) · [Validation](validation.md)
 
-**Start with the [recommended node-level CFS CSI guide](cfs-node/README.md).** Two Agents use the original E2B SDK to claim warm Cubes from one SandboxSet. The backend supplies a `subPath` per Agent and each Cube sees its own Tencent Cloud CFS directory at `/workspace`. Install the managed add-on once per cluster. No driver runs inside the Cubes. **Clients call a patched Manager directly. No local adapter is required.**
+**Give each Agent its own persistent AWV workspace volume.** Agents share the `awv-pool` template and use `/workspace` inside each sandbox. The backend maps each Agent to a PVC without managing `subPath`.
 
-## Demo video
-
-https://github.com/user-attachments/assets/009d0e5c-7a4a-412e-abe7-b0395163bb8d
-
-[Download MP4 (03:18)](media/openkruise-agents-on-agc-demo.mp4) · Xiaoyi Mandarin narration and Chinese captions. Historical recording of the local adapter. Use the guide for the current direct flow. [Six-step guide](cfs-node/README.md)
-
-- **01:08**　Pass a per-Agent `subPath` when claiming a warm Cube with the original E2B SDK.
-- **02:17**　B keeps writing during A’s release. The timeline highlights 11 records during the node unpublish client call.
-- **02:39**　Compare every record through an independent read-only PVC.
+**Keep the original PVC and its bound PV when releasing a sandbox.** The next Cube can mount the same volume and continue working. With the COS backend, AWV automatically persists changes to Tencent Cloud Object Storage. Wait for the remote commit before handing the volume to another node.
 
 ## Deployment design
 
-**The template defines the runtime. The workspace belongs to the Agent.** Size the idle replicas of one SandboxSet for concurrency. Store each Agent’s workspace assignment in the application backend. Every sandbox uses `/workspace`.
+Operators size a shared SandboxSet for concurrent tasks. Workspaces belong to Agents and outlive individual sandboxes. Allow one writer per AWV at a time.
 
 | Requirement | Claim input | Operator setup |
 | --- | --- | --- |
-| [Node-level CFS CSI · recommended](cfs-node/README.md) | `workspace-pool`, PV and `subPath` directly to a patched Manager | Install the managed AGC CFS add-on and share one filesystem across two nodes |
-| [Separate volumes](dynamic-awv/README.md) | Template and assigned PVC name | One AWV per Agent. One writer per volume, sequential node handoff |
-| [Static NFS and bind mounts](cfs-subpath/README.md) | Template and authorized subdirectory | One CFS filesystem, one RWX PVC and a directory per Agent |
+| [Recommended · one AWV per Agent](dynamic-awv/README.md) | Template and assigned PVC name | One AWV per Agent. One writer per volume, sequential node handoff |
 | [Mount on creation](static-awv/README.md) | Template with a fixed PVC | One dedicated template per workspace, created on demand without a dynamic mount adapter |
+| [Shared filesystem · node-level CFS CSI](cfs-node/README.md) | `workspace-pool`, PV and `subPath` directly to a patched Manager | Install the managed AGC CFS add-on and share one filesystem across two nodes |
+| [Static NFS and bind mounts](cfs-subpath/README.md) | Template and authorized subdirectory | One CFS filesystem, one RWX PVC and a directory per Agent |
 
 The [single AWV directory experiment](experiments/awv-subpath/README.md) only demonstrated same-node distribution. Choose CFS for concurrent access to a shared filesystem across nodes.
 
-> **Scope**　Unmodified E2B Python 2.50.0 with a Cube-compatible control plane, a [patched Manager](cfs-node/manager/manager.patch) and a two-node client DaemonSet. The main lab uses one replica. See the [dual-replica authorization and expiry lab](cfs-node/ha/README.md). The stock v0.6.0 chart does not include this patch.
+The dynamic AWV example uses an **in-cluster E2B adapter** to authorize PVCs and coordinate mounting with the original E2B Python SDK 2.50.0. For separate directories on a shared filesystem, use [node-level CFS CSI](cfs-node/README.md) with a patched Manager. See also the [dual-Manager lab](cfs-node/ha/README.md).
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    SDK["Backend · E2B SDK"] -->|"Template, PV, subPath"| M["Patched OpenKruise Manager"]
-    M -->|"Check marker and detach"| H["Guest mount helper"]
-    M --> Pool["workspace-pool · one SandboxSet"]
+    SDK["E2B SDK"] -->|"awv-pool + PVC"| API["AWV E2B adapter"]
+    API --> M["OpenKruise Manager"]
+    M --> Pool["SandboxSet · awv-pool"]
     Pool --> A["Cube A · /workspace"]
     Pool --> B["Cube B · /workspace"]
-    M -->|"Match Pod UID and node"| Client["One CSI client per node"]
-    Client -->|"Publish and unpublish"| CSI["Managed AGC CFS node plugin"]
-    CSI -->|"Mount /agent-a"| A
-    CSI -->|"Mount /agent-b"| B
-    SDK -->|"Commands and files"| G["OpenKruise Gateway"]
+    API --> CSI["AWV CSI"]
+    CSI --> VA["PVC awv-a → PV A"]
+    CSI --> VB["PVC awv-b → PV B"]
+    VA --> A
+    VB --> B
+    VA --> COS["COS"]
+    VB --> COS
+    SDK --> G["OpenKruise Gateway"]
     G --> A
     G --> B
 ```
 
-Manager claims warm stock only. It identifies the node client by placement and the mount target by Pod UID. Delivery waits for guest mount propagation and the expected marker. After writers stop, `kill()` triggers guest detach, node `NodeUnpublishVolume` and finally sandbox deletion.
+Both Agents can write `/workspace/history.txt`. A uses `awv-a` and B uses `awv-b`, so the same path refers to different files. B can keep writing while A stops, detaches and reclaims its workspace on another node.
+
+## AWV workspace lifecycle
+
+| Phase | What happens |
+| --- | --- |
+| Create Agent | Create an independent PVC. Persist the tenant, Agent ID, namespace and claim name outside the sandbox |
+| Claim | Authorize, reserve the writer and acquire a ready Cube. Pass the PV’s actual handle to node CSI and verify the Guest mount before delivery |
+| Run | Save files and progress under `/workspace`. AWV uses a local block cache with remote persistence in COS |
+| Stop | Stop writers, unmount inside the Guest and unpublish on the node. Wait for PV `RemoteReady` and no placement owner. Completing one write does not guarantee a remote commit |
+| Claim again | Reuse the template and PVC. The new Cube reads saved files. Restoring process memory requires a separate VM snapshot flow |
+| Delete permanently | Back up data and check the PV’s actual reclaim policy first. For ordinary sandbox release retain the namespace, original PVC and bound PV |
 
 ## Application developers
 
-### Recommended flow · Select a CFS directory at claim time
-
-Follow the [six-step guide](cfs-node/README.md). Both clients share the same Manager, Gateway and test key. For B, change only `agent-a` to `agent-b` in [A’s request](cfs-node/verify.py). The application backend must enforce workspace ownership.
-
-```python
-import json, os
-from e2b import Sandbox
-
-s = Sandbox.create(
-    "workspace-pool", timeout=600, request_timeout=105,
-    api_key=os.environ["E2B_API_KEY"],
-    api_url=os.environ["E2B_API_URL"], sandbox_url=os.environ["E2B_SANDBOX_URL"],
-    metadata={
-        "e2b.agents.kruise.io/create-on-no-stock": "false",
-        "e2b.agents.kruise.io/csi-volume-config": json.dumps([{
-            "pvName": "pv-cfs-workspace", "mountPath": "/workspace",
-            "subPath": "agent-a", "readOnly": False,
-        }]),
-    },
-)
-try:
-    print(s.files.read("/workspace/.workspace-id"))
-finally:
-    s.kill()
-```
-
-### Separate volumes · Dynamic AWV
+### Recommended · Reattach the Agent’s AWV
 
 For a dedicated volume per Agent, use [dynamic AWV](dynamic-awv/README.md). Obtain the adapter and Gateway URLs, application key and PVC name from the operator. Install `e2b==2.50.0` and inject variables from your secret store.
 
@@ -124,15 +104,35 @@ sandbox = Sandbox.create(
 )
 ```
 
+### Shared filesystem · Choose a CFS directory at claim time
+
+Follow the [six-step guide](cfs-node/README.md). Both clients share the same Manager, Gateway and test key. For B, change only `agent-a` to `agent-b` in [A’s request](cfs-node/verify.py). The application backend must enforce workspace ownership.
+
+```python
+import json, os
+from e2b import Sandbox
+
+s = Sandbox.create(
+    "workspace-pool", timeout=600, request_timeout=105,
+    api_key=os.environ["E2B_API_KEY"],
+    api_url=os.environ["E2B_API_URL"], sandbox_url=os.environ["E2B_SANDBOX_URL"],
+    metadata={
+        "e2b.agents.kruise.io/create-on-no-stock": "false",
+        "e2b.agents.kruise.io/csi-volume-config": json.dumps([{
+            "pvName": "pv-cfs-workspace", "mountPath": "/workspace",
+            "subPath": "agent-a", "readOnly": False,
+        }]),
+    },
+)
+try:
+    print(s.files.read("/workspace/.workspace-id"))
+finally:
+    s.kill()
+```
+
 ## Cluster operators
 
-### Recommended flow · Node-level CFS CSI
-
-1. In the AGC console select **集群组件 → 存储 → CFS → 完成** and verify registration on the target nodes.
-2. Prepare Tencent Cloud CFS and one RWX PV/PVC pair. Run `bash preflight.sh` to verify read access for UID 0 and UID 1000 on each node.
-3. Follow the [guide](cfs-node/README.md) to deploy a separate Manager, client DaemonSet and pool. Provide the Manager URL, Gateway URL, key, template and authorized folder to the application. No `csi` injection template is needed.
-
-### Separate volumes · AWV deployment and connection details
+### Recommended · AWV deployment and connection details
 
 The Make commands below run the AWV workflow.
 
@@ -162,37 +162,41 @@ make example-run EXAMPLE=openkruise-agents-on-agc
 
 Use the administrator key with the internal Manager’s `POST /api-keys`. Set `teamName` to the existing tenant namespace. The [key script](dynamic-awv/create_validation_keys.py) maps each key digest to an authorized PVC or directory. Keep the administrator key private and restrict direct Manager access to prevent bypassing authorization. Local credentials and evidence under the example’s `.local/$NAMESPACE/` must stay out of version control.
 
-The external domains are examples. Provision DNS, TLS, routes and access control separately, preserve the SDK routing and authentication headers and verify from the business network. Keep the direct CFS Manager Service internal. [Upstream two-URL setup](https://openkruise.io/kruiseagents/user-manuals/e2b-client#3-external-access-using-e2b-url-parameters)
+The external domains are examples. Provision DNS, TLS, routes and access control separately, preserve the SDK routing and authentication headers and verify from the business network. [Upstream two-URL setup](https://openkruise.io/kruiseagents/user-manuals/e2b-client#3-external-access-using-e2b-url-parameters)
 
 The lab pre-registers two Agents and seeds fresh test disks to simulate existing workspaces. For more Agents, replace the fixed disk names, directory allowlist and RBAC grants with trusted tenant and workspace registration. Validate every assignment server-side. Size templates by runtime, warm replicas by concurrency and independent volumes by the number of Agents requiring persistence.
 
-## AWV workspace lifecycle
+### Shared filesystem · Node-level CFS CSI
 
-| Phase | What happens |
-| --- | --- |
-| Create Agent | Create an independent PVC. Persist the tenant, Agent ID, namespace and claim name outside the sandbox |
-| Claim | Authorize, reserve the writer and acquire a ready Cube. Pass the PV’s actual handle to node CSI and verify the Guest mount before delivery |
-| Run | Save files and progress under `/workspace`. AWV uses a local block cache with remote persistence in COS |
-| Stop | Stop writers, unmount inside the Guest and unpublish on the node. Wait for PV `RemoteReady` and no placement owner. Completing one write does not guarantee a remote commit |
-| Claim again | Reuse the template and PVC. The new Cube reads saved files. Process memory and unsaved sessions do not follow the disk |
-| Delete permanently | Back up data and check the PV’s actual reclaim policy first. For ordinary sandbox release retain the namespace, original PVC and bound PV |
+1. In the AGC console select **集群组件 → 存储 → CFS → 完成** and verify registration on the target nodes.
+2. Prepare Tencent Cloud CFS and one RWX PV/PVC pair. Run `bash preflight.sh` to verify read access for UID 0 and UID 1000 on each node.
+3. Follow the [guide](cfs-node/README.md) to deploy a separate Manager, client DaemonSet and pool. Provide the Manager URL, Gateway URL, key, template and authorized folder to the application. No `csi` injection template is needed. Keep the test Service private.
 
 ## Run and verify
 
-**Node-level CFS CSI**　The [direct replay](cfs-node/validation.json) reused both warm Cubes on different nodes. Each wrote 24 concurrent records. B completed 15 fsyncs between the start of guest detach and node acknowledgment for A. A separate read-only PVC mount verified all 800 progress records.
-
 **Dynamic AWV**　The original SDK run kept the same SandboxSet UID, PVC UID, PV UID and volume handle. A changed nodes and Pods, then advanced from 41 to 42. B recorded **54 writes** during the handoff. All 59 lines matched on remount. This was a controlled change to idle placement. See [evidence and time windows](validation.md).
 
+**Node-level CFS CSI**　The [direct replay](cfs-node/validation.json) reused both warm Cubes on different nodes. Each wrote 24 concurrent records. B completed 15 fsyncs between the start of guest detach and node acknowledgment for A. A separate read-only PVC mount verified all 800 progress records.
+
+## Demo video
+
+https://github.com/user-attachments/assets/009d0e5c-7a4a-412e-abe7-b0395163bb8d
+
+[Download MP4 (03:18)](media/openkruise-agents-on-agc-demo.mp4) · Xiaoyi Mandarin narration and Chinese captions. This video covers the earlier CFS adapter. See the [AWV validation record](validation.md) for the recommended flow. Use the guide for the current direct flow. [Six-step guide](cfs-node/README.md)
+
+- **01:08**　Pass a per-Agent `subPath` when claiming a warm Cube with the original E2B SDK.
+- **02:17**　B keeps writing during A’s release. The timeline highlights 11 records during the node unpublish client call.
+- **02:39**　Compare every record through an independent read-only PVC.
+
 ## Troubleshooting
-- **Mounted CFS but unreadable marker**　Check the CFS permission group, source IP, directory owner and search permissions on each node. See [preflight](cfs-node/README.md).
 
 - **PVC stuck Pending**　Check `kubectl -n "$NAMESPACE" describe pvc awv-a` and AWV CSI controller readiness. A provisioner timeout in `CreateVolume` requires storage recovery before the SDK can claim a sandbox.
 - **403 or 409**　Check the key assignment and active writer. Inspect mounts and reservations before retrying. Never clear an active reservation to force a claim.
 - **Warm pool timeout**　Check image pulls, disk pressure, available replicas and node management Pods on both nodes.
 - **Mount or handoff failure**　Inspect adapter logs, Guest mounts, node CSI logs and PV annotations. Keep the management Pods, PVCs and reservations for [recovery](dynamic-awv/runbook.md).
 
+- **Mounted CFS but unreadable marker**　Check the CFS permission group, source IP, directory owner and search permissions on each node. See [preflight](cfs-node/README.md).
+
 ## Clean up
 
-For [Managed node CFS CSI](cfs-node/README.md) use step 6 of that guide. For adapter-based labs, stop writers and release sandboxes first. Only after confirming the test data can be discarded, follow [AWV cleanup](dynamic-awv/runbook.md#cleanup) or [CFS cleanup](cfs-subpath/README.md#clean-up). Namespace deletion removes PVCs. A PV with `Delete` may remove storage. A retained volume needs operator action.
-
-See [AGC workspaces](https://cloud.tencent.com/document/product/1814/139243), [OpenKruise Agents v0.6.0](https://github.com/openkruise/agents/releases/tag/v0.6.0) and [E2B API keys](https://openkruise.io/kruiseagents/user-manuals/api-keys-and-teams#create-api-key).
+**On routine release, keep the Agent’s namespace, PVC and bound PV.** Back up before permanently deleting data and check the PV reclaim policy. Deleting a namespace also deletes its PVCs. `Delete` may remove the underlying volume. `Retain` requires operator action. See [AWV cleanup](dynamic-awv/runbook.md#cleanup), [node-level CFS CSI step 6](cfs-node/README.md) or [static NFS cleanup](cfs-subpath/README.md#clean-up).

@@ -1,6 +1,6 @@
 # Assign a CFS subdirectory at warm claim time
 
-[简体中文](README_zh.md) · [Main guide](../README.md) · [Validation](../validation.md) · [Recommended · node-level CFS CSI](../cfs-node/README.md)
+[简体中文](README_zh.md) · [Main guide](../README.md) · [Validation](../validation.md) · [Shared filesystem · node-level CFS CSI](../cfs-node/README.md)
 
 > This lab uses a static NFS PV and bind mounts. To reuse the managed AGC CFS plugin, start with the [node-level guide](../cfs-node/README.md).
 

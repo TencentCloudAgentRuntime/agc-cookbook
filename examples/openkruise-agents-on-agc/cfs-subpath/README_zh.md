@@ -1,6 +1,6 @@
 # 在预热 Cube 领取时分配 CFS 子目录
 
-[English](README.md) · [主教程](../README_zh.md) · [验证记录](../validation.md) · [推荐 · 节点级 CFS-CSI](../cfs-node/README_zh.md)
+[English](README.md) · [主教程](../README_zh.md) · [验证记录](../validation.md) · [共享文件系统 · 节点级 CFS-CSI](../cfs-node/README_zh.md)
 
 > 本实验使用静态 NFS PV 与本机 bind mount 方案。要复用 AGC 托管 CFS 插件，请从[节点级六步教程](../cfs-node/README_zh.md)开始。
 

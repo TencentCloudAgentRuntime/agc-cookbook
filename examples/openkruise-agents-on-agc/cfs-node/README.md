@@ -2,6 +2,8 @@
 
 [简体中文](README_zh.md) · [OpenKruise Agents](../README.md) · [Evidence](validation.json)
 
+**When to use CFS**　Choose this path to assign directories on a shared filesystem. For independent persistent workspaces, prefer [one AWV per Agent](../dynamic-awv/README.md) without `subPath` handling.
+
 **One template, one RWX PV/PVC pair and two directories.** Both clients use the same Manager URL. Change only `subPath`. Keep the original SDK and install the [v0.6.0 Manager patch](manager/manager.patch) and node client DaemonSet. The stock chart alone does not provide this integration.
 
 [Advanced lab · dual Managers, workspace authorization and expiry](ha/README.md). Choose one mode per namespace. Both use the same resource names.

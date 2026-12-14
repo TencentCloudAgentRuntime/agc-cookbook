@@ -4,7 +4,26 @@
 
 2026-12-14 · AGC Singapore · Kubernetes 1.34.1 · two AMD64 Cube nodes · OpenKruise Agents 0.6.0 · agent-runtime 0.3.0 · E2B Python 2.50.0 · AWV CSI 0.0.16 · CFS Standard NFS 4.0
 
-## 推荐 · 节点级 CFS-CSI · Recommended node-level CFS CSI
+## 推荐 · 独立 AWV 工作盘 · Recommended · One AWV per Agent
+
+同一个 `awv-pool`，两块已预写标记的 1 GiB RWO AWV。A、B 的 Pod UID 和容器 ID 均匹配领取前的 Ready 副本。A 使用 B 的 PVC 返回 403，重复领取正在使用的 A 盘返回 409。业务方只传模板和自己的 PVC。适配服务校验归属，完成 CSI 发布并检查 Guest 挂载后才交付。
+
+The controller kept the same SandboxSet UID. The verifier drained **idle** stock only, changed its node selector and warmed two target replicas while the original two claims remained active. The source node stayed online. Agent A saved 41 to a file, released its first claim and obtained a different prewarmed Pod on the target. Its PVC UID, PV UID and CSI volume handle matched the originals. B retained its Pod and container with zero restarts.
+
+| 相对时间 / Seconds | A 的事件 / Event | B 的写入 / B writes |
+| --- | --- | --- |
+| 0.00 | SDK 调用 `kill()` / release starts | 已在写入 / writer active |
+| 1.81 → 3.07 → 4.21 | Guest 解挂 → CSI 解除发布 → `RemoteReady` 且原节点归属清空 / owner cleared | 同一文件句柄 / same open file |
+| 4.60 | `kill()` 返回 / release returns | 自起点累计 18 条 / 18 since start |
+| 9.76 | 新节点检查挂载后交付 / delivery on target after mount check | 持续写入 / ongoing |
+| 13.51 | 从原盘读出 41，续写并核对 42 / checkpoint advanced | 自起点累计 54 条，含上述 18 条 / 54 including the first 18 |
+| 最终回读 / fresh mounts | 两个文件 SHA-256 匹配，A 为 42 / both hashes matched | 59/59 逐行一致 / exact rows |
+
+每轮用普通 PVC 挂载回读。文件接续不恢复进程内存。此处验证受控释放与跨节点重领，未模拟宕机或验证原生暂停恢复。写入程序在每次追加前取时间戳，随后 flush 和 fsync。跨主机比较依赖时钟同步，数据用于说明并发和持久化，不代表性能或无停顿保证。
+
+Each run used fresh ordinary PVC mounts for readback. This tests application files across a controlled handoff. Process restoration, native pause/resume and node failure were outside the experiment. Each timestamp precedes an append followed by flush and fsync. Comparisons rely on synchronized clocks. The samples establish overlap and readback, without latency or uninterrupted-service guarantees.
+
+## 共享文件系统 · 节点级 CFS-CSI · Shared filesystem with node-level CFS CSI
 
 [六步教程](cfs-node/README_zh.md) · [Guide](cfs-node/README.md) · [实测记录 / Evidence](cfs-node/validation.json)
 
@@ -31,25 +50,6 @@ The first two runs timestamped writes before submission. The first sampled every
 同一目录在两个副本间仅一个领取成功。删除完成领取的 Manager Pod 后，另一副本通过原 ID 接管并安全释放。30 秒到期的沙箱由 Manager 回收，再次领取读回原文件。单独的跨节点 VM 恢复测试保留了原进程与内存，动态 CFS 重挂未通过，未交付空目录。
 
 One replica won the directory race. After deletion of that Manager Pod in a separate takeover test, its peer reconnected and released the original sandbox. A 30-second abandoned claim was reclaimed and its file survived. A separate cross-node VM test preserved memory and process state but failed CFS reattachment. Manager withheld delivery.
-
-## 独立 AWV · Independent volumes
-
-同一个 `awv-pool`，两块已预写标记的 1 GiB RWO AWV。A、B 的 Pod UID 和容器 ID 均匹配领取前的 Ready 副本。A 使用 B 的 PVC 返回 403，重复领取正在使用的 A 盘返回 409。业务方只传模板和自己的 PVC。适配服务校验归属，完成 CSI 发布并检查 Guest 挂载后才交付。
-
-The controller kept the same SandboxSet UID. The verifier drained **idle** stock only, changed its node selector and warmed two target replicas while the original two claims remained active. The source node stayed online. Agent A saved 41 to a file, released its first claim and obtained a different prewarmed Pod on the target. Its PVC UID, PV UID and CSI volume handle matched the originals. B retained its Pod and container with zero restarts.
-
-| 相对时间 / Seconds | A 的事件 / Event | B 的写入 / B writes |
-| --- | --- | --- |
-| 0.00 | SDK 调用 `kill()` / release starts | 已在写入 / writer active |
-| 1.81 → 3.07 → 4.21 | Guest 解挂 → CSI 解除发布 → `RemoteReady` 且原节点归属清空 / owner cleared | 同一文件句柄 / same open file |
-| 4.60 | `kill()` 返回 / release returns | 自起点累计 18 条 / 18 since start |
-| 9.76 | 新节点检查挂载后交付 / delivery on target after mount check | 持续写入 / ongoing |
-| 13.51 | 从原盘读出 41，续写并核对 42 / checkpoint advanced | 自起点累计 54 条，含上述 18 条 / 54 including the first 18 |
-| 最终回读 / fresh mounts | 两个文件 SHA-256 匹配，A 为 42 / both hashes matched | 59/59 逐行一致 / exact rows |
-
-每轮用普通 PVC 挂载回读。文件接续不恢复进程内存。此处验证受控释放与跨节点重领，未模拟宕机或验证原生暂停恢复。写入程序在每次追加前取时间戳，随后 flush 和 fsync。跨主机比较依赖时钟同步，数据用于说明并发和持久化，不代表性能或无停顿保证。
-
-Each run used fresh ordinary PVC mounts for readback. This tests application files across a controlled handoff. Process restoration, native pause/resume and node failure were outside the experiment. Each timestamp precedes an append followed by flush and fsync. Comparisons rely on synchronized clocks. The samples establish overlap and readback, without latency or uninterrupted-service guarantees.
 
 ## 静态 NFS 对照实验 · Separate static NFS bind mount test
 

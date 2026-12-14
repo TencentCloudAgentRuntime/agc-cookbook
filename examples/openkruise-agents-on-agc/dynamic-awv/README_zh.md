@@ -1,8 +1,12 @@
 # 在领取预热 Cube 时动态挂载已有 AWV
 
-[English](README.md) · [管理员复现步骤](runbook.md) · [实测记录](validation.md) · [节点级 CFS-CSI 视频](../README_zh.md#演示视频)
+[English](README.md) · [管理员复现步骤](runbook.md) · [实测记录](validation.md)
 
-适用于业务已经为每个 Agent 准备好独立 AWV，希望多个 Agent 共用一个预热池，在领取时挂回各自原盘的场景。预热 Cube 启动时有独立的空挂载目录。收到领取请求后，集群内的 E2B 适配服务为这一块盘登记写入权，领取原预热 Cube，并在 Guest 看到 AWV 挂载后返回沙箱。
+**推荐为每个 Agent 分配一块独立的 AWV，统一挂到 `/workspace`。** 管理员为每个 Agent 创建独立 PVC。业务后端按授权查找 PVC，并用同一个模板领取预热 Cube，无需处理 `subPath`。集群内的适配服务校验归属、登记单写权限并确认挂载后再交付。
+
+**释放沙箱时保留原 PVC 及其绑定的 PV。** 下一次领取时挂回同一块盘，换一个 Cube 也能接着读写。使用 COS 后端时，AWV 自动将变更同步到腾讯云对象存储，业务无需自行上传。跨节点交接前要等原卷完成远端提交。
+
+正常停写并解挂后，确认 PV 为 `RemoteReady` 且原节点归属已清空，再向新节点交付。一次文件写入成功不能证明数据已提交到 COS。
 
 ```mermaid
 flowchart LR
