@@ -180,9 +180,20 @@ PASS  New Pod UID, same process marker, count increased by one.
 
 The new Pod has a different UID on the same node. The [counter](counter.py) generates `boot_id` once at process startup. An unchanged marker and a count that advances by exactly one show that the process retained its in-memory state and handled the request.
 
+### Pause and wake the same instance again
+
+Keep `.local/demo.json` and repeat these commands in the same directory. You only need `make setup` and the initial `make warm` once.
+
+```bash
+make pause
+make wake
+```
+
+Each cycle takes a new snapshot of the current Pod UID. The second snapshot is named `ingress-counter-pause-2`. With no other requests, the second wake returns `count=3` and the third returns `count=4`, both with the same `boot_id`. If you increment the counter with curl between cycles, run `make warm` before the next pause. It sends one more POST to refresh the baseline.
+
 ### Call the instance from your own client
 
-After the demo passes, send the same request with curl. Expect a count of `3`. Without DNS, `--resolve` maps the instance hostname to the private CLB address.
+While the instance is running, send the same request with curl. The count should increase by one. Without DNS, `--resolve` maps the instance hostname to the private CLB address.
 
 ```bash
 host="8080-${AGC_ID}.${AGC_DOMAIN}"
@@ -209,7 +220,7 @@ curl -q --silent --show-error --fail --max-time 120 "${options[@]}" \
 kubectl -n "$AGC_NAMESPACE" get pods,podsnapshots,podrestores
 ```
 
-Use the same directory, Kubernetes context and settings for cleanup. Keep `.local/demo.json` until cleanup completes. It records resource UIDs for identity checks. `make cleanup` removes the demo restore and its managed Pod, the snapshot or the original Pod if still present.
+Use the same directory, Kubernetes context and settings for cleanup. Keep `.local/demo.json` until cleanup completes. The script checks resource UIDs and removes the demo Pod and all PodRestores and PodSnapshots from newest to oldest. Deleting the current PodRestore early also deletes the Pod it manages.
 
 ```bash
 make cleanup

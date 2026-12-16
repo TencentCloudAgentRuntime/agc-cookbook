@@ -174,9 +174,20 @@ PASS  New Pod UID, same process marker, count increased by one.
 
 新 Pod 的 UID 变了，所在节点相同。[计数器](counter.py)只在进程启动时生成一次 `boot_id`。这个值保持不变、计数恰好增加 1，说明新 Pod 延续了暂停前的内存状态，并处理了这一次请求。
 
+### 再次暂停和唤醒
+
+保留 `.local/demo.json`，在同一目录重复执行以下命令。首轮成功后无需再执行 `make setup` 或 `make warm`。
+
+```bash
+make pause
+make wake
+```
+
+每轮使用当前 Pod 的 UID 创建新快照，第二轮的快照名为 `ingress-counter-pause-2`。若没有其他请求，第二次唤醒返回 `count=3`，第三次返回 `count=4`，`boot_id` 始终相同。如果期间用 curl 增加了计数，下次暂停前先执行一次 `make warm`，它会再发一次 POST 并更新计数基线。
+
 ### 从自己的客户端访问
 
-演示通过后，用 curl 再发一次相同请求，预期返回 `count=3`。未配置 DNS 时，`--resolve` 将实例域名指向内网 CLB。
+实例运行时，用 curl 再发一次相同请求，计数应增加 1。未配置 DNS 时，`--resolve` 将实例域名指向内网 CLB。
 
 ```bash
 host="8080-${AGC_ID}.${AGC_DOMAIN}"
@@ -203,7 +214,7 @@ curl -q --silent --show-error --fail --max-time 120 "${options[@]}" \
 kubectl -n "$AGC_NAMESPACE" get pods,podsnapshots,podrestores
 ```
 
-在原目录使用部署时的 Kubernetes 上下文和相同配置执行清理。保留 `.local/demo.json` 直到清理完成，脚本用其中的资源 UID 核对身份。`make cleanup` 删除本次演示的恢复对象及其管理的 Pod、快照或尚未暂停的原 Pod。
+在原目录使用部署时的 Kubernetes 上下文和相同配置执行清理。保留 `.local/demo.json` 直到清理完成，脚本按 UID 核对身份，从最近一轮开始删除本次演示各轮的 PodRestore、PodSnapshot 和演示 Pod。请勿提前删除管理当前 Pod 的 PodRestore，否则控制器会删除该 Pod。
 
 ```bash
 make cleanup

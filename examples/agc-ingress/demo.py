@@ -139,18 +139,29 @@ def source_pod():
     return pod
 
 
+def next_count(result):
+    return {"boot_id": result["boot_id"], "count": result["count"] + 1}
+
+
 def warm():
-    require("snapshot" not in state, "After pause, use make wake.")
+    require(not pending(), "After pause, use make wake.")
     source_pod()
-    state["before"] = increment()
+    state["expected"] = next_count(increment())
     save()
 
 
-def paused():
-    snap = get("podsnapshot", SNAPSHOT)
-    require(snap and snap["metadata"]["uid"] == state["snapshot"], "Snapshot was replaced or deleted.")
+def pending():
+    rounds = state["rounds"]
+    if rounds and "restoreUID" not in rounds[-1]:
+        return rounds[-1]["snapshotRef"]
+    return None
+
+
+def paused(ref):
+    snap = get("podsnapshot", ref["name"])
+    require(snap and snap["metadata"]["uid"] == ref["uid"], "Snapshot was replaced or deleted.")
     status = snap.get("status", {})
-    require(status.get("phase") != "Failed", f"Inspect podsnapshot/{SNAPSHOT} before proceeding.")
+    require(status.get("phase") != "Failed", f"Inspect podsnapshot/{ref['name']} before proceeding.")
     if (
         status.get("phase") not in ("LocalReady", "Ready")
         or status.get("restorable") is not True
@@ -168,43 +179,48 @@ def paused():
 
 
 def pause():
-    require("before" in state and "snapshot" not in state, "Run make warm once before pausing.")
-    require(not get("podsnapshot", SNAPSHOT), "Snapshot name already in use.")
+    require(not pending(), "Pause already requested. Check the snapshot before make wake.")
+    require("expected" in state, "Run make warm once before pausing.")
+    number = len(state["rounds"]) + 1
+    name = SNAPSHOT if number == 1 else f"{SNAPSHOT}-{number}"
+    require(not get("podsnapshot", name), f"Snapshot {name} already exists.")
     state["node"] = source_pod()["spec"]["nodeName"]
-    state["snapshot"] = create(
+    uid = create(
         "PodSnapshot",
-        SNAPSHOT,
+        name,
         {
             "mode": "Pause",
             "snapshotType": "VM",
             "sourcePodRef": {"name": POD, "uid": state["source"]},
         },
     )
+    ref = {"name": name, "uid": uid}
+    state["rounds"].append({"snapshotRef": ref})
     save()
     deadline = time.monotonic() + 300
-    while not paused():
-        require(time.monotonic() < deadline, f"Pause timed out. Inspect podsnapshot/{SNAPSHOT}.")
+    while not paused(ref):
+        require(time.monotonic() < deadline, f"Pause timed out. Inspect podsnapshot/{name}.")
         time.sleep(2)
-    print(f"Paused  snapshot={SNAPSHOT} restorable=true sourceState=Deleted Pod=absent")
+    print(f"Paused  snapshot={name} restorable=true sourceState=Deleted Pod=absent")
 
 
-def unlabel():
+def unlabel(ref):
     # Check both UID and current label in the same write.
     path = "/metadata/labels/" + label.replace("/", "~1")
     patch = [
-        {"op": "test", "path": "/metadata/uid", "value": state["snapshot"]},
+        {"op": "test", "path": "/metadata/uid", "value": ref["uid"]},
         {"op": "test", "path": path, "value": instance},
         {"op": "remove", "path": path},
     ]
-    kubectl("patch", "podsnapshot", SNAPSHOT, "--type=json", "-p", json.dumps(patch))
+    kubectl("patch", "podsnapshot", ref["name"], "--type=json", "-p", json.dumps(patch))
 
 
-def restore():
-    obj = get("podrestore", "agc-" + state["snapshot"])
+def restore(ref):
+    obj = get("podrestore", "agc-" + ref["uid"])
     if obj:
         spec = obj["spec"]
         require(
-            spec["snapshotRef"] == {"name": SNAPSHOT, "uid": state["snapshot"]}
+            spec["snapshotRef"] == ref
             and spec["targetPod"]["name"] == POD
             and spec["targetPod"]["placement"]["policy"] == "SameNode"
             and spec["targetPod"]["labels"].get(label) == instance,
@@ -213,28 +229,65 @@ def restore():
     return obj
 
 
-def wake():
-    require(
-        "snapshot" in state and not restore() and paused(), "Expected a paused instance with no restore."
-    )
-    after = increment()
-    obj = restore()
+def restored_target(ref):
+    obj = restore(ref)
     pod = get("pod", POD)
     require(obj and obj.get("status", {}).get("phase") == "Ready" and pod, "Check PodRestore readiness.")
     uid = pod["metadata"]["uid"]
+    restore_uid = obj["metadata"]["uid"]
     require(
         uid != state["source"]
         and obj["status"]["targetName"] == POD
         and obj["status"]["targetUID"] == uid
+        and pod["metadata"].get("labels", {}).get(label) == instance
+        and any(
+            owner.get("controller")
+            and owner["kind"] == "PodRestore"
+            and owner["name"] == obj["metadata"]["name"]
+            and owner["uid"] == restore_uid
+            for owner in pod["metadata"].get("ownerReferences", [])
+        )
         and pod["spec"]["nodeName"] == state["node"],
         "Unexpected restored Pod identity or node.",
     )
-    unlabel()
+    return uid, restore_uid
+
+
+def complete_round(uid, restore_uid):
+    state["rounds"][-1]["restoreUID"] = restore_uid
+    state["source"] = uid
+    save()
+
+
+def resume_previous_run(ref):
+    # The single-round script removed the label after the POST but saved only the pre-pause count.
+    snap = get("podsnapshot", ref["name"])
+    require(snap and snap["metadata"]["uid"] == ref["uid"], "Snapshot was replaced or deleted.")
+    if label in snap["metadata"].get("labels", {}):
+        return
+    require(snap["status"]["source"]["podUID"] == state["source"], "Unexpected snapshot source.")
+    uid, restore_uid = restored_target(ref)
+    # Keep the original boot ID and account for that POST without replaying it.
+    state["expected"] = next_count(state["expected"])
+    complete_round(uid, restore_uid)
+    print(f"Resuming previous run. Next expected count={state['expected']['count']}.")
+
+
+def wake():
+    ref = pending()
+    require(ref and not restore(ref) and paused(ref), "Expected a paused instance with no restore.")
+    after = increment()
+    uid, restore_uid = restored_target(ref)
+    unlabel(ref)
+    # The Pod is running even if another client changed the counter. Never replay the wake POST.
+    expected = state.pop("expected")
+    if after == expected:
+        state["expected"] = next_count(after)
+    complete_round(uid, restore_uid)
     print(f"Restored  uid={uid} node={state['node']} policy=SameNode")
-    before = state["before"]
     require(
-        after["boot_id"] == before["boot_id"] and after["count"] == before["count"] + 1,
-        "Counter continuity check failed. Check for a process restart or other requests.",
+        after == expected,
+        "Counter continuity check failed. Check for a restart or other requests, then run make warm.",
     )
     print("PASS  New Pod UID, same process marker, count increased by one.")
 
@@ -259,17 +312,20 @@ def delete(kind, name, uid):
 
 
 def cleanup():
-    if "snapshot" in state:
-        snap = get("podsnapshot", SNAPSHOT)
+    for record in reversed(state["rounds"]):
+        ref = record["snapshotRef"]
+        snap = get("podsnapshot", ref["name"])
         if snap:
-            require(snap["metadata"]["uid"] == state["snapshot"], "Snapshot UID changed. Stopping.")
+            require(snap["metadata"]["uid"] == ref["uid"], "Snapshot UID changed. Stopping.")
             if label in snap["metadata"].get("labels", {}):
-                unlabel()
-        obj = restore()
+                unlabel(ref)
+        obj = restore(ref)
         if obj:
+            if "restoreUID" in record:
+                require(obj["metadata"]["uid"] == record["restoreUID"], "Restore UID changed. Stopping.")
             delete("podrestores", obj["metadata"]["name"], obj["metadata"]["uid"])
         if snap:
-            delete("podsnapshots", SNAPSHOT, state["snapshot"])
+            delete("podsnapshots", ref["name"], ref["uid"])
     existing = get("pod", POD)
     if existing:
         require(existing["metadata"]["uid"] == state["source"], "Pod UID changed. Stopping.")
@@ -312,6 +368,14 @@ if __name__ == "__main__":
                 all(state.get(k) == v for k, v in config.items()),
                 "Use the same Kubernetes context and settings as make setup.",
             )
+        state.setdefault("rounds", [])
+        if "before" in state:
+            state["expected"] = next_count(state.pop("before"))
+        if "snapshot" in state:
+            ref = {"name": SNAPSHOT, "uid": state.pop("snapshot")}
+            state["rounds"].append({"snapshotRef": ref})
+            if action in ("warm", "pause"):
+                resume_previous_run(ref)
         {"setup": setup, "warm": warm, "pause": pause, "wake": wake, "cleanup": cleanup}[action]()
     except (
         OSError,
