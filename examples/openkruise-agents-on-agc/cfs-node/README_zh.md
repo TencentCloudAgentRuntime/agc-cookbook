@@ -1,142 +1,295 @@
 # 原版 E2B SDK 直连 Manager，领取预热 Cube 时选择 CFS 子目录
 
-[English](README.md) · [返回 OpenKruise Agents](../README_zh.md) · [实测数据](validation.json)
+[English](README.md) · [返回 OpenKruise Agents](../README_zh.md) · [OpenKruise 按需挂载](https://openkruise.io/zh/kruiseagents/user-manuals/ondemand-volume-mount)
 
-**适用场景**　多个 Agent 需要共用一个 CFS 文件系统，由业务后端分配目录。若每个 Agent 使用独立持久化工作盘，首选 [AWV](../dynamic-awv/README_zh.md)，业务无需处理 `subPath`。
+**同一个 SandboxSet 中的两个 Agent 共用一个动态供给的 RWX 卷。** 管理员创建一个 PVC，CFS CSI 自动供给存储，Kubernetes 将 PVC 绑定到生成的 PV。业务后端用原版 E2B SDK 调用 `Sandbox.create()`，每次传入同一个 PV 名和不同的 `subPath`。
 
-**一个模板、一对 RWX PV/PVC、两个独立目录。** A 和 B 共用同一个 Manager 地址，业务请求只改变 `subPath`。原版 SDK 无需改动。管理员需要部署[基于 v0.6.0 的 Manager 补丁](manager/manager.patch)和节点客户端 DaemonSet，单独安装官方 Chart 不会自动获得这项能力。
+| Agent | 领取时传入的 `subPath` | 沙箱内路径 | 预期读回 |
+| --- | --- | --- | --- |
+| A | `agents/agent-001` | `/workspace` | `A` |
+| B | `agents/agent-002` | `/workspace` | `B` |
 
-[进阶实验 · 双 Manager、目录授权和超时回收](ha/README_zh.md)。两种模式共用资源名，二选一部署。
-
-需要 `pause()` 和 `Sandbox.connect()` 跨节点恢复时，先完成下方①至③，再转到[动态 CFS 恢复实验](vm/README_zh.md)。该模式单独部署，额外绑定一对空目录 PV/PVC。
+预热时，OpenKruise 注入挂载工具和 CFS Sidecar，`/workspace` 是只读空目录。领取时，Manager 将 PV 路径与 `subPath` 拼接。已有目录直接挂载。可写目录不存在时，Sidecar 自动创建后再挂载。业务容器只看到目标子目录，挂载来源和读写模式校验通过后才返回成功。
 
 ```mermaid
 flowchart LR
-  SDK["E2B Python 2.50.0"] -->|"create / kill"| M["cfs-direct-manager"]
-  M -->|"warm only"| P["workspace-pool"]
-  M -->|"Pod UID + node + folder"| N["cfs-direct-node · DaemonSet"]
-  N -->|"CSI socket"| D["AGC CFS node plugin"]
-  D -->|"NFSv4 subdirectory"| V["Pod emptyDir → virtiofs → /workspace"]
-  M -->|"check / detach"| H["guest-mount-admin"]
-  H --> V
-  SDK -->|"commands / files"| G["sandbox-gateway"]
-  G --> P
+  SDK["业务后端 · E2B SDK"] -->|"pvName + subPath"| M["原版 Manager"]
+  subgraph Pod["预热 Cube"]
+    CLI["envd 调用 sandbox-runtime-storage"] --> B["cfs-bridge"]
+    B --> D["CFS CSI Node"]
+    B -->|"传递子挂载"| W["业务容器 /workspace"]
+  end
+  M --> CLI
+  D -->|"NFSv3 / v4"| F["CFS · agents/agent-001"]
 ```
 
-仅限专用可信集群。Manager 根据已绑定 PV 取服务器地址，将白名单中的 `subPath` 转为 CSI 的 `path`。节点客户端可访问驱动 socket。Cube 不运行 CFS 驱动，内部辅助容器共享 PID 并有挂载管理权限。节点和辅助容器分用临时 HMAC 密钥，接口仅供内网实验，未加密。请勿开放公网或接入不可信代码。
+## ① 确认运行环境
 
-单副本 Manager 仅接受此测试 Key 领取两个预设目录。目录互斥依赖进程内状态和 Sandbox 标签。同一把 Key 能选任一目录，目录检查不能证明租户隔离。禁止从其他 Manager 操作该池。此路径未覆盖超时回收、Manager 重启恢复、节点故障、暂停恢复或多副本协调。
+- 已安装 OpenKruise Agents v0.6.0、`agent-runtime:v0.3.0`，Manager 已开启认证并有权读取 PV。本例使用 envd CLI，尚未适配 Runtime TLS Storage API。已开启 Runtime TLS 的集群请保留原配置。
+- 准备 Kubernetes 1.29+ 专用测试集群，启用原生 Sidecar 和 `cube` RuntimeClass。Cube 需能访问 CFS 挂载点及对应协议所需的端口。安全策略需允许下方 Sidecar 的挂载权限及 `open_tree`、`unshare`、`setns`、`move_mount` 和 `statx`。
+- 集群已安装 CFS CSI 组件，负责动态供给存储。
+- 确认预热池节点能拉取下方的 `sandbox-runtime-storage:v0.1.2` 镜像（`linux/amd64`），其中包含挂载工具和 `cfs-bridge`。[上游 Chart](https://openkruise.io/zh/kruiseagents/installation) 默认只有 `agent-runtime` 和 `traffic-proxy` 注入模板。第③步单独添加 `data.csi`。
 
-## ① 管理员安装节点插件
-
-在 AGC 控制台选目标集群，进入 **集群组件 → 存储 → CFS（腾讯云文件存储）→ 完成**。已有 CFS 时直接查就绪情况。请勿再部署第二套同名驱动。该操作只安装组件，文件系统单独准备。
-
-使用已适配 Cube 的专用 OpenKruise Agents v0.6.0 控制面，长 ID 模式，Manager、Gateway 和 `sandbox-injection-config` 在同一命名空间。准备两台可运行 Cube 的 AMD64 节点，确保能拉取注入模板和 [预热池](manifests.py) 的镜像。管理机需 Bash、kubectl、jq、Go 1.25.9+、Python 3.12、Git、OpenSSL、split、gzip、shasum 和管理测试资源、读取 PV、执行 Pod exec 的权限。以下命令在仓库根目录开始，同一终端运行，替换示例值。
+管理机需要 Bash、kubectl 和 jq。以下命令和脚本使用 kubectl 当前指向的集群。按实际情况替换命名空间和 StorageClass，在同一终端逐步执行，遇错即停。本例的控制面和预热池共用一个命名空间。
 
 ```bash
-cd examples/openkruise-agents-on-agc/cfs-node
-python3 -m venv .lab/venv
-source .lab/venv/bin/activate
-python3 -m pip install -r ../requirements-sdk.txt
-export KUBE_CONTEXT=my-context NAMESPACE=sandbox-system
-kubectl --context "$KUBE_CONTEXT" -n kube-system get ds csi-nodeplugin-cfsplugin
-kubectl --context "$KUBE_CONTEXT" get csinode -o custom-columns='NODE:.metadata.name,DRIVERS:.spec.drivers[*].name'
-kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get deploy,svc
+export NAMESPACE=sandbox-system
+export CFS_SC=cfs
+export STORAGE_IMAGE=ccr.ccs.tencentyun.com/agc-cookbook/sandbox-runtime-storage:v0.1.2
+demo_kubectl() { kubectl -n "$NAMESPACE" "$@"; }
+demo_kubectl get runtimeclass cube
+demo_kubectl get storageclass "$CFS_SC" -o yaml
+demo_kubectl get deploy,svc
+demo_kubectl get cm sandbox-injection-config -o json | jq '.data | keys'
+demo_kubectl get deploy sandbox-manager -o json |
+  jq '.spec.template.spec.containers[] | select(.name=="controller") |
+      [.env[]? | select(.name=="DYNAMIC_STORAGE_DRIVER_LIST")]'
 ```
 
-## ② 管理员准备一个云端文件系统
-
-使用[腾讯云 CFS](https://console.cloud.tencent.com/cfs) 通用标准型 NFS，挂载点与两个节点网络互通。只授权实验节点。全新专用文件系统可在完整 checkout 中按以下命令查询挂载点、初始化目录、绑定静态 RWX PV/PVC。云 API 凭证从管理机的安全环境注入，只需查询文件系统和挂载点。已有本例的卷和标记时跳过此代码块，切勿重新初始化。
+确认 Manager 的 `DYNAMIC_STORAGE_DRIVER_LIST` 包含 `com.tencent.cloud.csi.cfs`。若已有其他驱动，在原配置中用逗号追加并等待滚动更新。**仅当该变量未配置时**，可用以下命令添加。按实际 Deployment 名和容器名调整。
 
 ```bash
-export CFS_NODE=node-a CFS_TARGET_NODE=node-b
-export TENCENTCLOUD_REGION=ap-singapore CFS_FS_ID=cfs-example CFS_VPC_ID=vpc-example
-export CONFIRM_EMPTY_CFS=yes CONFIRM_DEDICATED_MANAGER=yes
-python3 -m pip install 'tencentcloud-sdk-python-cfs==3.1.218'
-bash storage/01-prepare.sh
-bash storage/02-storage.sh
+demo_kubectl set env deployment/sandbox-manager --containers=controller --overwrite=false \
+  DYNAMIC_STORAGE_DRIVER_LIST=com.tencent.cloud.csi.cfs
+demo_kubectl rollout status deployment/sandbox-manager
 ```
 
-初始化通过独立 NFS 管理 Pod 创建两个 `1000:1000`、`0750` 的目录和各自的 `.workspace-id`。新建时需有创建目录和调整属主的权限。已有环境须先设置 `CFS_NODE` 和 `CFS_TARGET_NODE`，均为与节点名一致的 hostname 标签值。
+## ② 创建 PVC 并获取动态供给的 PV
 
-## ③ 管理员逐节点检查权限
+选择支持动态供给的 [CFS StorageClass](https://cloud.tencent.com/document/product/457/44235)。可以复用已有 CFS 实例，按子目录动态供给。最终绑定的 PV 驱动须为 `com.tencent.cloud.csi.cfs`，支持 NFSv3 和 NFSv4。选用 `Immediate`，因为预热 Pod 不直接引用 PVC，无法触发 `WaitForFirstConsumer`。
+
+**创建前确认费用和回收策略。** 新建 PVC 可能创建计费的 CFS 实例。建议使用 `Retain`。已有专用的 `cfs-shared` 时，跳过创建，直接检查绑定结果。
 
 ```bash
-export CFS_SERVER="$(kubectl --context "$KUBE_CONTEXT" get pv pv-cfs-workspace -o jsonpath='{.spec.csi.volumeAttributes.host}')"
-source env.sh
-k get pvc cfs-shared
-k get pv pv-cfs-workspace -o yaml
-bash preflight.sh
+demo_kubectl create -f - <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cfs-shared
+  namespace: $NAMESPACE
+spec:
+  storageClassName: "$CFS_SC"
+  accessModes: [ReadWriteMany]
+  resources:
+    requests:
+      storage: 10Gi
+EOF
 ```
 
-核对 PV 的 `host` 与控制台挂载点 IP 一致。预检在两个节点分别以 UID 0 和 1000 通过 kubelet 只读挂载同一 PVC，读取两个目录标记。四项均通过再继续。挂载成功仍可能无法读文件。
-
-实测一台匹配 `root_squash` 的节点，普通 PVC 以 UID 0 读取失败，UID 1000 可读。该节点的 Cube 内两种身份均读失败。请检查[权限组规则](https://cloud.tencent.com/document/product/582/10951)、实际来源 IP、属主和目录执行权限。此示例需要管理探针与工作负载均能读取，选用已具备对应权限的专用节点。不要全局放开 root 或把目录改成 0777。
-
-## ④ 管理员部署独立 Manager、节点客户端和预热池
-
-请在完成第③步的同一 Bash 终端执行。安全注入已有 `E2B_API_KEY`。确保原 Manager 开启认证，服务账号可以读取 Pod、Sandbox、PV 和 PVC。保留现有控制面和数据卷。脚本只适用于本例单容器 `sandbox-manager` Deployment。
+等待 PVC 进入 `Bound`，从 `spec.volumeName` 读取实际 PV 名。最后输出的 `export` 命令供第⑤步的业务后端使用。它包含实际挂载地址和卷标识，分享日志前请将其隐去。
 
 ```bash
-export CONFIRM_DEDICATED_MANAGER=yes
-export CFS_RUNTIME_REPO=docker.io/openkruise/agent-runtime
-test -n "${E2B_API_KEY:?}"
-bash deploy.sh
-k get deploy/cfs-direct-manager svc/cfs-direct-manager
-k get ds cfs-direct-node
-k get pod -l placement=cfs-workload -o wide
+demo_kubectl wait pvc/cfs-shared --for=jsonpath='{.status.phase}'=Bound --timeout=5m
+CFS_PV=$(demo_kubectl get pvc cfs-shared -o jsonpath='{.spec.volumeName}')
+pv=$(demo_kubectl get pv "$CFS_PV" -o json)
+jq '.spec | {storageClassName, persistentVolumeReclaimPolicy,
+  driver: .csi.driver, fsType: .csi.fsType, vers: .csi.volumeAttributes.vers,
+  hasCustomOptions: (((.mountOptions // []) | length) > 0 or (.csi.volumeAttributes.options // "") != ""),
+  hasPublishSecret: (.csi.nodePublishSecretRef != null)}' <<< "$pv"
+
+CFS_HOST=$(jq -er '.spec.csi.volumeAttributes.host' <<< "$pv")
+CFS_FSID=$(jq -er '.spec.csi.volumeAttributes |
+  if .vers == "3" then (.fsid | select(length > 0)) // error("NFSv3 requires fsid")
+  elif .vers == "4" then ""
+  else error("expected CFS vers 3 or 4") end' <<< "$pv")
+PV_ROOT=$(jq -er '.spec.csi.volumeAttributes.path // "/"' <<< "$pv")
+CFS_BASE="${PV_ROOT%/}/agents"
+export PV_ROOT CFS_PV CFS_HOST CFS_BASE CFS_FSID
+printf 'export CFS_PV=%q CFS_HOST=%q CFS_BASE=%q CFS_FSID=%q\n' "$CFS_PV" "$CFS_HOST" "$CFS_BASE" "$CFS_FSID"
 ```
 
-[构建脚本](build.sh)固定上游 `a1e0811`。可设置 `AGENTS_SRC` 指向该提交的本地 Git 仓库。[部署脚本](manager/prepare.sh)创建独立 ClusterIP Service，节点客户端只覆盖指定两台主机，沿用托管插件。脚本备份并临时修改测试控制面的共享 PID 启动钩子，切换镜像仓库时保留摘要。Manager 二进制经 SHA256 校验后放入临时卷，节点程序通过 ConfigMap 分片装载。Manager Pod 重建会丢失临时卷，请勿用于长期运行。检查 DS 为 2/2，两个预热 Pod 分布在不同节点。
+如 PVC 一直处于 `Pending`，用 `demo_kubectl describe pvc cfs-shared` 检查事件。绑定成功后，核对 PV 的驱动和协议，并确认以下配置。
 
-## ⑤ 业务方直连 Manager
+- NFSv3 的 `vers` 为 `"3"`，`CFS_FSID` 取 PV 的 `fsid`。NFSv4 的 `vers` 为 `"4"`，`CFS_FSID` 留空。
+- `host` 是单个 IPv4 地址，`fsType` 为空或 `nfs`。
+- `spec.csi.nodePublishSecretRef` 为空，未设置自定义 `options` 或 `mountOptions`。
 
-管理员提供下表中的两个地址、已有 Key、模板 `workspace-pool`、PV 名和获准目录。`run.sh` 自动建立仅本机监听的端口转发，无本机适配器。在集群内运行以下片段时将 `NS` 替换成实际命名空间。
+PV 未指定 `path` 时，Manager 默认从 `/` 开始拼接。例如，PV 路径为 `/team` 时，`CFS_BASE` 为 `/team/agents`，Agent A 选择 `/team/agents/agent-001`。NFSv3 的 FSID 前缀由驱动添加，勿写入 `CFS_BASE` 或 `subPath`。
 
-| SDK | Cluster DNS | kubectl port-forward |
+**无需预建 Agent 目录。** 按沙箱来源 IP 配置 [CFS 权限组](https://cloud.tencent.com/document/product/582/10951)。CFS 必须允许 Sidecar 创建目录和设置属主。PV 根目录需归 root 所有，仅允许可信管理端和存储组件访问。即使动态供给的根目录权限为 `0777`，也只允许在该层补建固定的 `agents` 目录。`agents` 及其下各级父目录须归 root 所有，组和其他用户不可写。
+
+第③步把 PV 根路径注入 `CFS_CREATE_ROOT`，给 Sidecar 增加 `CHOWN` 权限。仅当可写挂载明确返回目录不存在时，Sidecar 才在自己的挂载命名空间临时挂载该根路径，补齐缺失的目录。新工作目录按 `CFS_CREATE_OWNER` 设置属主（本例为 `1000:1000`），权限为 `0700`。确认临时挂载已卸载后，才挂载目标子目录。已有目录的内容和权限保持不变。只读请求不会创建目录。
+
+## ③ 给 sandbox-injection-config 增加 csi 模板
+
+在本教程所在目录执行以下命令，或先将 [cfs-injection.sh](cfs-injection.sh) 保存到当前目录。脚本沿用前两步的集群、镜像和卷参数，只添加 `data.csi`。如果该键已存在，脚本会停止并保留原配置。
+
+```bash
+demo_dir=$(mktemp -d)
+bash cfs-injection.sh install "$demo_dir"
+```
+
+成功后会列出 `install-cfs-cli` 和 `cfs-node` 的镜像。保存脚本打印的 `demo_dir` 路径及目录中的文件，第⑥步回滚时需要。只有新建的 Pod 会注入这两个容器。
+
+## ④ 新建两个预热副本
+
+使用专用的 `python-sandbox` 模板，同时声明 `agent-runtime` 和 `csi`。保留 `restartPolicy: Never`，让业务进程响应 SIGTERM，给 Sidecar 留出解挂时间。
+
+```bash
+demo_kubectl create -f - -o json > "$demo_dir/pool.json" <<EOF
+apiVersion: agents.kruise.io/v1alpha1
+kind: SandboxSet
+metadata:
+  name: python-sandbox
+  namespace: $NAMESPACE
+spec:
+  replicas: 2
+  runtimes:
+  - name: agent-runtime
+  - name: csi
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: python-sandbox
+    spec:
+      runtimeClassName: cube
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 40
+      containers:
+      - name: sandbox
+        image: docker.io/library/python:3.12-slim
+        imagePullPolicy: IfNotPresent
+        command: ["python", "-c", "import signal,sys; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); signal.pause()"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["SYS_ADMIN", "SYS_PTRACE", "NET_RAW"]
+        readinessProbe:
+          tcpSocket:
+            port: 49983
+          periodSeconds: 2
+        resources:
+          requests:
+            cpu: "1"
+            memory: 1Gi
+          limits:
+            cpu: "1"
+            memory: 1Gi
+EOF
+```
+
+```bash
+demo_kubectl wait sandboxset/python-sandbox \
+  --for=jsonpath='{.status.availableReplicas}'=2 --timeout=180s
+demo_kubectl get pods -l agents.kruise.io/sandbox-pool=python-sandbox \
+  -o custom-columns='POD:.metadata.name,UID:.metadata.uid,INIT:.spec.initContainers[*].name'
+```
+
+记录预热 Pod 的名称和 UID。在管理终端跟踪日志，从业务端领取，确认解挂后按 Ctrl+C 停止跟踪。以下命令只跟踪启动时匹配的 Pod，预热池补充的新副本需通过集群日志系统查询。
+
+```bash
+demo_kubectl logs -f -l agents.kruise.io/sandbox-pool=python-sandbox \
+  -c cfs-node --prefix --tail=-1
+```
+
+## ⑤ 业务后端通过 E2B SDK 领取
+
+在能访问 Manager 和 Gateway 的业务后端执行第②步输出的 `export` 命令，并设置以下地址。
+
+| 环境变量 | 服务 | 示例值 |
 | --- | --- | --- |
-| `E2B_API_URL` | `http://cfs-direct-manager.NS.svc:8080` | `http://127.0.0.1:42880` |
-| `E2B_SANDBOX_URL` | `http://sandbox-gateway.NS.svc:7788` | `http://127.0.0.1:42888` |
+| `E2B_API_URL` | 原版 Manager | `http://sandbox-manager.sandbox-system.svc:8080` |
+| `E2B_SANDBOX_URL` | Gateway | `http://sandbox-gateway.sandbox-system.svc:7788` |
+
+**准备业务 Key。** 手工运行时，按提示输入 OpenKruise Manager 签发的业务 Key，输入不会回显。自动运行时，通过密钥管理服务注入 `E2B_API_KEY`。第②步的 `export` 只设置存储参数。
+
+首次使用时，请管理员调用 Manager 的 [`POST /api-keys`](https://openkruise.io/zh/kruiseagents/user-manuals/api-keys-and-teams)，提交 `{"name":"cfs-demo","teamName":"sandbox-system"}`。将 `teamName` 换成 SandboxSet 所在的命名空间。使用响应中的 `key`，管理员 Key 仅留在管理端。
+
+**仅允许可信后端领取。** 示例使用两个专用测试目录。业务接入时，后端须根据登录身份校验 Agent 归属，独占登记目录后再提交挂载请求。每次领取都要带挂载配置，禁止终端用户绕过后端直接调用 Manager。插件只限制 PV 和目录范围，不提供强租户隔离。
+
+将示例保存为 `test-pv-inject.py`，用 `uv run test-pv-inject.py` 运行，确保使用与 Manager v0.6.0 兼容的 `e2b==2.50.0`。
 
 ```python
-import json, os
+# /// script
+# dependencies = ["e2b==2.50.0"]
+# ///
+
+import json
+import os
+import secrets
+import sys
+from contextlib import ExitStack
+from getpass import getpass
 from e2b import Sandbox
 
-s = Sandbox.create(
-    "workspace-pool", timeout=600, request_timeout=105,
-    api_key=os.environ["E2B_API_KEY"],
-    api_url=os.environ["E2B_API_URL"], sandbox_url=os.environ["E2B_SANDBOX_URL"],
-    metadata={
-        "e2b.agents.kruise.io/create-on-no-stock": "false",
-        "e2b.agents.kruise.io/csi-volume-config": json.dumps([{
-            "pvName": "pv-cfs-workspace", "mountPath": "/workspace",
-            "subPath": "agent-a", "readOnly": False,
-        }]),
-    },
+pv = os.environ["CFS_PV"]
+fsid = os.getenv("CFS_FSID")
+fs_type = "nfs" if fsid else "nfs4"
+prefix = f"/{fsid}" if fsid else ""
+source = f"{os.environ['CFS_HOST']}:{prefix}{os.environ['CFS_BASE']}"
+folders = {"a": "agent-001", "b": "agent-002"}
+
+api_key = os.getenv("E2B_API_KEY", "").strip()
+if not api_key and sys.stdin.isatty():
+    api_key = getpass("OpenKruise team API key: ").strip()
+if not api_key:
+    raise SystemExit("Set E2B_API_KEY to the Manager key for the SandboxSet namespace.")
+
+def claim(agent):
+    return Sandbox.create(
+        template="python-sandbox",
+        api_url=os.environ["E2B_API_URL"],
+        sandbox_url=os.environ["E2B_SANDBOX_URL"],
+        api_key=api_key,
+        metadata={
+            "e2b.agents.kruise.io/create-on-no-stock": "false",
+            "e2b.agents.kruise.io/csi-volume-config": json.dumps([{
+                "pvName": pv, "mountPath": "/workspace",
+                "subPath": f"agents/{folders[agent]}", "readOnly": False,
+            }]),
+        },
+        timeout=300, request_timeout=45,
+    )
+
+probe = "/workspace/check-" + secrets.token_hex(8)
+with ExitStack() as cleanup:
+    a = claim("a")
+    cleanup.callback(a.kill)
+    b = claim("b")
+    cleanup.callback(b.kill)
+    for agent, sandbox in [("a", a), ("b", b)]:
+        mount = sandbox.commands.run(
+            "awk '$5==\"/workspace\" && / - nfs4? / {print}' /proc/self/mountinfo"
+        ).stdout.splitlines()
+        if len(mount) != 1 or f" - {fs_type} {source}/{folders[agent]} " not in mount[0]:
+            raise RuntimeError("unexpected CFS mount")
+    for sandbox, value in [(a, "A"), (b, "B")]:
+        sandbox.commands.run(f"set -C; echo {value} > {probe} && sync {probe}")
+    for sandbox, value in [(a, "A"), (b, "B")]:
+        result = sandbox.commands.run(f"cat {probe}").stdout.strip()
+        if result != value:
+            raise RuntimeError("workspace mismatch")
+        print(sandbox.sandbox_id, result)
+    for sandbox in (a, b):
+        sandbox.commands.run(f"rm -- {probe}")
+```
+
+`pvName` 填 PVC 绑定的 PV 名，`subPath` 相对于 PV 路径。示例先核对挂载来源，再写入同名文件，应分别读到 `A` 和 `B`。库存不足时领取失败。
+
+## ⑥ 确认释放与回滚
+
+按 SDK 返回的沙箱 ID 定位实际领取的 Pod。短 ID 可在 Manager 日志中查到对应的 Pod 名，长 ID 格式为 `命名空间--Pod名`。逐一核对 `cfs-node` 日志中的 `published pod=<UID>` 和 `unpublished pod=<UID>`。第二次领取可能命中刚补充的副本，以实际 Pod UID 为准。
+
+`kill()` 返回或 Pod 消失都不足以确认解挂。若缺少释放日志、Sidecar 重启或节点失联，保留目录占用，核对原写入进程和挂载后再分配。
+
+停止新领取，确认所有实例已解挂且没有其他池依赖本模板，再清理本次新建的专用池。
+
+```bash
+(
+  set -euo pipefail
+  uid=$(jq -er '.metadata.uid' "$demo_dir/pool.json")
+  test "$uid" = "$(demo_kubectl get sandboxset python-sandbox -o jsonpath='{.metadata.uid}')"
+  demo_kubectl delete sandboxset python-sandbox --cascade=foreground --wait
 )
-try:
-    print(s.files.read("/workspace/.workspace-id"))
-finally:
-    s.kill()
 ```
 
-B 传 `agent-b`。禁用无库存冷建。Manager 在原生领取后定位 Pod UID，调用同节点客户端，确认 Cube 内真实的 virtiofs 挂载及 `.workspace-id` 才返回。辅助容器使用 GID 1000 读取标记。写入结束后显式调用 `kill()`，先在 Cube 内普通解挂，再执行节点 `NodeUnpublishVolume`，最后释放 Sandbox。不要把 `subPath` 当作 SDK 顶层参数。
-
-## ⑥ 管理员复测、核对和回收
+确认测试池已删除，或第④步尚未创建测试池时，撤销第③步的注入配置。脚本仅在 ConfigMap UID 和 `data.csi` 与安装记录一致时移除该键，保留其他模板、PV、PVC 和业务数据。
 
 ```bash
-bash run.sh
-cat .lab/proof.json .lab/readback .lab/busy.jsonl
-k get sandbox -L agents.kruise.io/sandbox-claimed
-k logs deploy/cfs-direct-manager -c controller | grep 'CFS done'
+bash cfs-injection.sh rollback "$demo_dir"
 ```
 
-[SDK 测试](verify.py)比较领取前后 Pod UID、容器 ID、重启次数和节点，拒绝非白名单路径及重复领取。A、B 各并发写入 24 条，检查对方文件和相对软链接不可达。[时间核对](proof.py)按 Pod UID 比对 Manager 时间和 B 的 `fsync` 返回时间，要求节点时钟同步。[独立读取](readback.py)在两边释放后通过只读 PVC 逐条比对。复测时 B 的 800 条全部一致，A 解挂窗口内完成 15 次同步，其中节点 RPC 内 10 次。次数随时序变化。
+若仅为本次测试注册驱动，确认无其他使用方后恢复 Manager 原有环境变量。回滚后 CFS 实例仍可能计费。保留数据时请保留 PVC，另行回收前先核对 PV 的回收策略和备份。
 
-[忙挂载测试](busy.py)用进程占用工作目录，首次释放应返回 503，原沙箱仍可读。进程退出后重试成功。若遇异常，保留 `.lab`、Manager 和客户端，按 UID 核对 guest 和节点的实际挂载，停写后从原入口重试。状态不明时不要强制删除。确认所有领取均已正常解挂，再执行以下命令。脚本恢复原钩子，保留托管驱动、PV、PVC 和 CFS 数据。重新部署前另存 `.lab` 并使用干净目录。
-
-```bash
-CONFIRM_ALL_RELEASED=yes bash cleanup.sh
-```
-
-也可以在示例目录用 `make setup MODE=cfs-node` 代替第③至④步。提前设置 `CFS_SERVER`、已有测试 Key 和上述环境变量，再运行 `make run MODE=cfs-node` 验证。回收操作仍在 `cfs-node` 目录执行。
+**验证范围**　已在 Cube 上复用腾讯云 CFS 动态供给的 NFSv3 卷，验证两个预热沙箱的按需挂载、同名文件独立读写和解挂。另用 `v0.1.2` 验证缺失目录自动创建、释放后换沙箱回读原文件。NFSv4 在 K3s 默认运行时和 Cube 上使用预建 PV 和 NFS-Ganesha 测试导出验证。
