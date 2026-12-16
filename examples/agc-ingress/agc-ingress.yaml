@@ -1,0 +1,132 @@
+# Create both demo namespaces and the TLS Secret as described in the README.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agc-ingress
+  namespace: agc-ingress-demo
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agc-ingress-demo
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+  - apiGroups: [agc.cloud.tencent.com]
+    resources: [podsnapshots, podrestores]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agc-ingress-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agc-ingress-demo
+subjects:
+  - kind: ServiceAccount
+    name: agc-ingress
+    namespace: agc-ingress-demo
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agc-ingress-demo
+  namespace: agc-counter-demo
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get]
+  - apiGroups: [agc.cloud.tencent.com]
+    resources: [podsnapshots]
+    verbs: [get]
+  - apiGroups: [agc.cloud.tencent.com]
+    resources: [podrestores]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agc-ingress-demo
+  namespace: agc-counter-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agc-ingress-demo
+subjects:
+  - kind: ServiceAccount
+    name: agc-ingress
+    namespace: agc-ingress-demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agc-ingress
+  namespace: agc-ingress-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agc-ingress
+  template:
+    metadata:
+      labels:
+        app: agc-ingress
+    spec:
+      serviceAccountName: agc-ingress
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+      terminationGracePeriodSeconds: 50
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: ccr.ccs.tencentyun.com/agc-cookbook/agc-ingress:v0.2.0
+          args:
+            - --domain=ingress.example.com
+            - --route-label=agc.cloud.tencent.com/pod-id
+          ports:
+            - {name: https, containerPort: 8443}
+            - {name: admin, containerPort: 9090}
+          readinessProbe:
+            httpGet: {path: /readyz, port: admin}
+            periodSeconds: 3
+            failureThreshold: 1
+          livenessProbe:
+            httpGet: {path: /livez, port: admin}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: tls, mountPath: /etc/agc/tls, readOnly: true}
+      volumes:
+        - name: tls
+          secret: {secretName: agc-ingress-tls, defaultMode: 0440}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agc-ingress
+  namespace: agc-ingress-demo
+  annotations:
+    # Replace with a subnet in the cluster VPC before creating the Service.
+    service.kubernetes.io/qcloud-loadbalancer-internal-subnetid: "subnet-REPLACE_ME"
+spec:
+  type: LoadBalancer
+  selector:
+    app: agc-ingress
+  ports:
+    - {name: https, protocol: TCP, port: 443, targetPort: https}

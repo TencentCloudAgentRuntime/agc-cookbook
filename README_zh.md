@@ -8,6 +8,7 @@
 
 | 我想做什么 | 接入方式 | 运行前需要什么 | 怎么确认成功 |
 | --- | --- | --- | --- |
+| [用 agc-ingress 自动唤醒暂停的实例](examples/agc-ingress/README_zh.md) · [部署网关](examples/agc-ingress/README_zh.md#部署-agc-ingress) · [架构图](examples/agc-ingress/README_zh.md#架构图) | HTTPS、Cube 暂停与恢复 | 已启用 Cube 暂停恢复的集群，以及内网 CLB 子网或现有网关 | 原 Pod 删除后，向同一地址发一次请求，新 Pod 在原节点接着计数 |
 | [在 AGC 上运行 OpenSandbox 和双 Agent 独立工作区](examples/opensandbox-on-agc/README_zh.md) · [方案说明](examples/opensandbox-on-agc/README_zh.md#方案说明) · [架构图](examples/opensandbox-on-agc/README_zh.md#架构图) | OpenSandbox SDK 1.2.0、Cube 和 AWV | 两台 AMD64 Cube 节点、OpenSandbox Controller 和 AWV | 两个 Agent 各用一块盘，A 跨节点挂回原盘时 B 持续写入 |
 | [在 AGC 上用 OpenKruise Agents 提供 E2B 沙箱](examples/openkruise-agents-on-agc/README_zh.md) · [推荐 · 每个 Agent 一块 AWV](examples/openkruise-agents-on-agc/dynamic-awv/README_zh.md) · [方案说明](examples/openkruise-agents-on-agc/README_zh.md#方案说明) · [架构图](examples/openkruise-agents-on-agc/README_zh.md#架构图) | E2B Python SDK、OpenKruise Agents | 两个 AMD64 Cube 节点、AWV CSI 和 COS 后端 | 共用预热池，每个 Agent 挂自己的 PVC 到 `/workspace`。释放沙箱保留 PVC 和 PV。共享文件系统可选 [CFS](examples/openkruise-agents-on-agc/cfs-node/README_zh.md)。 |
 | [用多个 Agent 生成、评审并发布网页](examples/dsh-awv-pelican/README_zh.md) | DeepSeek Harness、Kubernetes Jobs 和 AWV | 已启用 AWV 的集群、镜像仓库、模型入口和 LoadBalancer 支持 | 编写和评审 Agent 共用工作区，评审通过后发布网页 |

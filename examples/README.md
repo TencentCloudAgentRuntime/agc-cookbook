@@ -2,6 +2,7 @@
 
 | Example | Level | Prerequisites | Entry point |
 | --- | --- | --- | --- |
+| [Wake a paused instance with agc-ingress](agc-ingress/README.md) · [中文](agc-ingress/README_zh.md) · [YAML](agc-ingress/agc-ingress.yaml) | Intermediate | Cube pause and restore, plus a subnet for an internal CLB or an existing gateway | `make setup`, then `make run` |
 | [OpenSandbox on AGC](opensandbox-on-agc/README.md) · [中文](opensandbox-on-agc/README_zh.md) | Advanced | Two AMD64 Cube nodes, OpenSandbox Controller, and AWV | `make setup`, then `make run` |
 | [OpenKruise Agents and E2B on AGC](openkruise-agents-on-agc/README.md) · [中文](openkruise-agents-on-agc/README_zh.md) | Advanced | Two AMD64 Cube nodes, Helm and AWV or CFS | [Recommended · one AWV per Agent](openkruise-agents-on-agc/dynamic-awv/README.md) · [推荐 · 每个 Agent 一块 AWV](openkruise-agents-on-agc/dynamic-awv/README_zh.md) · `make setup` and `make run` for AWV |
 | [DeepSeek Harness + AWV: pelican on a bicycle](dsh-awv-pelican/README.md) · [中文](dsh-awv-pelican/README_zh.md) | Advanced | AWV, an image registry, a model endpoint, and LoadBalancer support | `make build`, then `make run` |
