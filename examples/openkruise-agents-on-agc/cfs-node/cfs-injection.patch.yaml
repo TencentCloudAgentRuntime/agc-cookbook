@@ -1,0 +1,52 @@
+data:
+  csi: |
+    {
+      "mainContainer": {
+        "volumeMounts": [
+          {"name":"cfs-slot","mountPath":"/workspace","readOnly":true}
+        ]
+      },
+      "csiSidecar": [
+        {
+          "name":"install-cfs-cli",
+          "image":"ccr.ccs.tencentyun.com/agc-cookbook/sandbox-runtime-storage:v0.1.2",
+          "imagePullPolicy":"IfNotPresent",
+          "securityContext":{"runAsUser":0,"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}},
+          "volumeMounts":[
+            {"name":"envd-volume","mountPath":"/mnt/envd"},
+            {"name":"cfs-tool","mountPath":"/tool"}
+          ]
+        },
+        {
+          "name":"cfs-node",
+          "image":"ccr.ccs.tencentyun.com/tkeimages/csi-tencentcloud-cfs:v2.0.6",
+          "imagePullPolicy":"IfNotPresent",
+          "restartPolicy":"Always",
+          "command":["/tool/cfs-bridge"],
+          "startupProbe":{
+            "exec":{"command":["sh","-ec","test -S /tmp/cfs-private.sock"]},
+            "periodSeconds":1,"failureThreshold":15
+          },
+          "env":[
+            {"name":"POD_UID","valueFrom":{"fieldRef":{"fieldPath":"metadata.uid"}}},
+            {"name":"CFS_HOST","value":"192.0.2.10"},
+            {"name":"CFS_BASE","value":"/agents"},
+            {"name":"CFS_PV","value":"pv-cfs-workspace"},
+            {"name":"CFS_CREATE_ROOT","value":"/agents"},
+            {"name":"CFS_CREATE_OWNER","value":"1000:1000"}
+          ],
+          "securityContext":{
+            "runAsUser":0,"allowPrivilegeEscalation":false,
+            "capabilities":{"drop":["ALL"],"add":["SYS_ADMIN","SYS_CHROOT","DAC_OVERRIDE","CHOWN"]}
+          },
+          "volumeMounts":[
+            {"name":"cfs-tool","mountPath":"/tool","readOnly":true},
+            {"name":"cfs-slot","mountPath":"/run/cfs-slot"}
+          ]
+        }
+      ],
+      "volume":[
+        {"name":"cfs-tool","emptyDir":{}},
+        {"name":"cfs-slot","emptyDir":{}}
+      ]
+    }

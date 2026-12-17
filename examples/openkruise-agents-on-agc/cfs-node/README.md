@@ -112,6 +112,8 @@ Step 3 sets `CFS_CREATE_ROOT` to the PV root and grants the sidecar `CHOWN`. Onl
 
 ## 3. Add the csi template to sandbox-injection-config
 
+See [cfs-injection.patch.yaml](cfs-injection.patch.yaml) for the full ConfigMap patch. If you use the script below, you can skip downloading and applying the YAML.
+
 Run these commands from this guide’s directory or save [cfs-injection.sh](cfs-injection.sh) in your current directory first. The script uses the cluster, image and volume settings from steps 1 and 2. It adds only `data.csi` and stops if the key already exists.
 
 ```bash
@@ -120,6 +122,15 @@ bash cfs-injection.sh install "$demo_dir"
 ```
 
 On success, the script lists the images for `install-cfs-cli` and `cfs-node`. Keep the printed `demo_dir` path and its contents for rollback in step 6. Only new Pods receive the two containers.
+
+**Manual installation (optional).** Create `demo_dir` as shown above and skip the install script. In the YAML, replace `CFS_HOST`, `CFS_PV` and `CFS_BASE` with the values from step 2. Set `CFS_CREATE_ROOT` to `PV_ROOT`, removing the trailing slash unless the path is `/`. For NFSv3, also add `CFS_FSID` to `cfs-node.env`.
+
+The following command replaces all of `data.csi`. First confirm that the key is absent. Keep `installed.json` for rollback in step 6.
+
+```bash
+demo_kubectl patch cm sandbox-injection-config --type=merge \
+  --patch-file cfs-injection.patch.yaml -o json > "$demo_dir/installed.json"
+```
 
 ## 4. Create a pool with two warm replicas
 

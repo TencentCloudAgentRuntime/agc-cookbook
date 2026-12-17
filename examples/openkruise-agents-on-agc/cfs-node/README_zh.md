@@ -112,6 +112,8 @@ PV 未指定 `path` 时，Manager 默认从 `/` 开始拼接。例如，PV 路�
 
 ## ③ 给 sandbox-injection-config 增加 csi 模板
 
+完整的 ConfigMap 补丁见 [cfs-injection.patch.yaml](cfs-injection.patch.yaml)。使用下方脚本时无需下载或另行应用 YAML。
+
 在本教程所在目录执行以下命令，或先将 [cfs-injection.sh](cfs-injection.sh) 保存到当前目录。脚本沿用前两步的集群、镜像和卷参数，只添加 `data.csi`。如果该键已存在，脚本会停止并保留原配置。
 
 ```bash
@@ -120,6 +122,15 @@ bash cfs-injection.sh install "$demo_dir"
 ```
 
 成功后会列出 `install-cfs-cli` 和 `cfs-node` 的镜像。保存脚本打印的 `demo_dir` 路径及目录中的文件，第⑥步回滚时需要。只有新建的 Pod 会注入这两个容器。
+
+**手动安装（可选）。** 保留上面的 `demo_dir` 创建命令，跳过安装脚本。按第②步的结果替换 YAML 中的 `CFS_HOST`、`CFS_PV` 和 `CFS_BASE`，将 `CFS_CREATE_ROOT` 设为 `PV_ROOT`（根目录保留 `/`，其他路径去掉末尾的 `/`）。NFSv3 还需在 `cfs-node.env` 中添加 `CFS_FSID`。
+
+以下命令会替换整个 `data.csi`，请先确认该键不存在。保留 `installed.json` 供第⑥步回滚。
+
+```bash
+demo_kubectl patch cm sandbox-injection-config --type=merge \
+  --patch-file cfs-injection.patch.yaml -o json > "$demo_dir/installed.json"
+```
 
 ## ④ 新建两个预热副本
 
